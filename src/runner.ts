@@ -69,7 +69,7 @@ interface Clarification { folder: string; error: string; sessionId?: string; }
 interface BlockerReview { folder: string; result: WorkerResult; }
 
 const handoffReserve = (seconds: number) => Math.min(60, seconds / 10);
-const completionTargetSeconds = 60 * 60;
+const completionTargetSeconds = 90 * 60;
 // Include a small safety margin for a worker stopping just before the warning.
 export function pendingReason(result: WorkerResult, remaining: number, budget: number): string {
   if (remaining <= handoffReserve(budget) + Math.min(5, budget / 100)) return 'deadline';
@@ -284,7 +284,7 @@ export class Runner {
     const reserve = handoffReserve(this.args.timeout);
     const targetAt = new Date(deadline - (this.args.timeout - completionTargetSeconds) * 1000);
     const completionTarget = this.args.timeout - reserve >= completionTargetSeconds
-      ? ` Aim to finish and verify within 60 minutes of the start of this task run, by ${targetAt.toISOString()} (UTC).`
+      ? ` Aim to finish and verify within 90 minutes of the start of this task run, by ${targetAt.toISOString()} (UTC). If work remains then, save a verified checkpoint and the next action before continuing.`
       : '';
     const resultFile = path.join(folder, 'result.json');
     let discovery = '';

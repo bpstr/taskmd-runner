@@ -41,7 +41,7 @@ first, then for pending work. Taskmd's strict priority ordering preserves phase
 and dependency rules within each status. Task prefixes and worktree exclusions
 apply to both queries.
 
-Unfinished tasks block after five charged runs by default. Adjust the limit with
+Unfinished tasks block after three charged runs by default. Adjust the limit with
 `--max-task-runs` and `--block-after-runs`. The lower value applies. A verified
 partial slice counts as a run. Completion or a valid PR-review
 handoff on the final allowed run is accepted. At the limit, the runner records
@@ -90,9 +90,9 @@ The default Codex sandbox is `workspace-write`; select `danger-full-access` only
 in an environment where the task already authorizes that access. Model and effort
 default to `gpt-6.1-sol` and `medium` for Codex; explicit flags override them.
 Other clients inherit their configuration. `--timeout` sets the hard deadline for
-each task run in seconds (default 5400, or 90 minutes). Workers aim to finish and
-verify within 60 minutes when the timeout allows and can continue until the
-deadline. `--client` defaults to `codex`; `--model` and
+each task run in seconds (default 7200, or 2 hours). Workers aim to finish and
+verify within 90 minutes when the timeout allows. At 90 minutes, record a
+verified checkpoint and the next action if work needs the remaining time. `--client` defaults to `codex`; `--model` and
 `--effort` use these defaults for Codex and are otherwise passed only when supplied. Clients that do not support an effort
 override fail before a task is claimed. Other clients inherit their permission
 configuration; `--permissions bypass` explicitly enables unattended permissions.
@@ -270,7 +270,7 @@ args = ["mcp"]
 | `runner_control` | Send `pause`, `resume` or `stop` to an exact `run_id` |
 
 Start options use snake_case, for example `task_prefixes: ["api"]`,
-`max_task_runs: 5`, `git_sync: true`, or `worker: ["/path/to/custom-worker"]`.
+`max_task_runs: 3`, `git_sync: true`, or `worker: ["/path/to/custom-worker"]`.
 The defaults and worker budgets are the same as the CLI. Starting a run launches
 real coding workers; it requires the same user authorization as a CLI launch.
 Closing the MCP client or Desktop chat leaves detached runs running.

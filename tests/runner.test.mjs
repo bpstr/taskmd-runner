@@ -216,7 +216,7 @@ test('Codex timeout retries within the task budget then continues independent wo
   const r = await run(root, 'timeout-first', ['--timeout', '1'], true);
   assert.equal(r.code, 2, r.stderr); assert.equal(r.summary.reason, 'no_ready_tasks');
   assert.deepEqual(r.summary.rounds.map(row => row.task_id), ['001', '003', '001', '001', '001', '001']);
-  assert.equal(readTask(file).meta.status, 'blocked'); assert.equal(taskRuns(file), 5);
+  assert.equal(readTask(file).meta.status, 'blocked'); assert.equal(taskRuns(file), 3);
   assert.equal(readTask(dependent).meta.status, 'pending');
   assert.equal(readTask(independent).meta.status, 'completed');
   assert.match(r.summary.rounds[0].error, /codex timed-out \(124\)/);
@@ -283,7 +283,7 @@ test('Codex receives a deadline steer and resumes its graceful checkpoint', asyn
   assert.match(steer.input[0].text, /record a durable Progress checkpoint/);
   assert.equal(r.summary.rounds[0].handoff_requested, true);
   assert.ok(fs.existsSync(path.join(folder, 'handoff-request.json')));
-  assert.doesNotMatch(fs.readFileSync(path.join(folder, 'prompt.md'), 'utf8'), /Aim to finish and verify within 60 minutes/);
+  assert.doesNotMatch(fs.readFileSync(path.join(folder, 'prompt.md'), 'utf8'), /Aim to finish and verify within 90 minutes/);
   assert.match(fs.readFileSync(path.join(folder, 'worker.jsonl'), 'utf8'), /handoff.delivered/);
   assert.equal(JSON.parse(fs.readFileSync(path.join(folder, 'agent.json'), 'utf8')).status, 'success');
 });
@@ -530,7 +530,7 @@ test('early checkpoints share one charged run and absolute deadline without veri
   const root = fixture(t), file = task(root, '001');
   fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('\n---\n# Task', '\ncontext: [README.md]\n---\n# Task') +
     '\n## Progress\n\nNext: Use the prepared selector.\n');
-  const r = await run(root, 'early-twice', ['--timeout', '5400', '--rounds', '1', '--codex-tool-output-tokens', '2048', '--diagnose'], true);
+  const r = await run(root, 'early-twice', ['--timeout', '7200', '--rounds', '1', '--codex-tool-output-tokens', '2048', '--diagnose'], true);
   assert.equal(r.code, 0, r.stderr); assert.equal(readTask(file).meta.status, 'completed');
   assert.equal(taskRuns(file), 1); assert.equal(r.summary.rounds.length, 1);
   const attempts = r.summary.rounds[0].attempts;
@@ -552,7 +552,7 @@ test('early checkpoints share one charged run and absolute deadline without veri
   assert.equal(new Set(prompts.map(x => x.match(/Deadline \(UTC\): (\S+)/)[1])).size, 1);
   for (const prompt of prompts) {
     const deadline = Date.parse(prompt.match(/Deadline \(UTC\): (\S+)\. Reserve/)[1]);
-    const target = Date.parse(prompt.match(/Aim to finish and verify within 60 minutes of the start of this task run, by (\S+) \(UTC\)/)[1]);
+    const target = Date.parse(prompt.match(/Aim to finish and verify within 90 minutes of the start of this task run, by (\S+) \(UTC\)/)[1]);
     assert.equal(deadline - target, 30 * 60 * 1000);
   }
   const budgets = prompts.map(x => Number(x.match(/Worker budget: ([\d.]+)/)[1]));
@@ -749,36 +749,36 @@ test('Codex starts a fresh continuation when the task contract changes between r
   const args = JSON.parse(fs.readFileSync(path.join(runner.runDir, '002-001/invocation.json'), 'utf8'));
   assert.ok(!args.includes('resume')); assert.equal(readTask(file).meta.status, 'completed');
 });
-test('task run limits default to five runs and require positive integers', () => {
+test('task run limits default to three runs and require positive integers', () => {
   const defaults = parseArgs(['--project', '/tmp']);
-  assert.equal(defaults.maxTaskRuns, 5); assert.equal(defaults.blockAfterRuns, 5);
+  assert.equal(defaults.maxTaskRuns, 3); assert.equal(defaults.blockAfterRuns, 3);
   for (const flag of ['--max-task-runs', '--block-after-runs']) {
     for (const value of ['0', '-1', '1.5', 'NaN', 'Infinity', '9007199254740992'])
       assert.throws(() => parseArgs(['--project', '/tmp', flag, value]), /positive integer/);
   }
 });
-test('task run limits block after five partial runs and continue independent work', async t => {
+test('task run limits block after three partial runs and continue independent work', async t => {
   const root = fixture(t), file = task(root, '001', { priority: 'critical' });
   const dependent = task(root, '002', { dependencies: ['001'] });
   const successor = task(root, '003');
   const r = await run(root, 'partial-first');
   assert.equal(r.code, 2, r.stderr); assert.equal(r.summary.reason, 'no_ready_tasks');
-  assert.deepEqual(r.summary.rounds.map(row => row.task_id), ['001', '001', '001', '001', '001', '003']);
-  const last = r.summary.rounds[4];
-  assert.equal(last.task_run, 5); assert.equal(last.status, 'blocked'); assert.equal(last.result.status, 'pending');
-  assert.equal(last.blocked_reason, 'task_run_limit'); assert.equal(taskRuns(file), 5);
+  assert.deepEqual(r.summary.rounds.map(row => row.task_id), ['001', '001', '001', '003']);
+  const last = r.summary.rounds[2];
+  assert.equal(last.task_run, 3); assert.equal(last.status, 'blocked'); assert.equal(last.result.status, 'pending');
+  assert.equal(last.blocked_reason, 'task_run_limit'); assert.equal(taskRuns(file), 3);
   assert.equal(readTask(file).meta.status, 'blocked'); assert.equal(readTask(dependent).meta.status, 'pending');
   assert.equal(readTask(successor).meta.status, 'completed');
-  assert.match(fs.readFileSync(file, 'utf8'), /Task run limit reached \(5\/5\)/);
+  assert.match(fs.readFileSync(file, 'utf8'), /Task run limit reached \(3\/3\)/);
   assert.match(fs.readFileSync(file, 'utf8'), limitReview);
   assert.match(last.review_request, limitReview);
   assert.equal(r.summary.blocked_tasks[0].review_request, last.review_request);
-  const receipt = JSON.parse(fs.readFileSync(path.join(path.dirname(r.events.find(event => event.summary).summary), '005-001/receipt.json'), 'utf8'));
+  const receipt = JSON.parse(fs.readFileSync(path.join(path.dirname(r.events.find(event => event.summary).summary), '003-001/receipt.json'), 'utf8'));
   assert.equal(receipt.review_request, last.review_request);
   assert.equal(r.summary.blocked_tasks[0].task_id, '001');
 });
 test('task run limits enforce the lower of the two thresholds', async t => {
-  for (const [options, limit] of [[['--max-task-runs', '2'], 2], [['--block-after-runs', '3'], 3], [['--block-after-runs', '10'], 5]]) {
+  for (const [options, limit] of [[['--max-task-runs', '2'], 2], [['--block-after-runs', '3'], 3], [['--block-after-runs', '10'], 3]]) {
     const root = fixture(t), file = task(root, '001');
     const r = await run(root, 'partial', options);
     assert.equal(r.code, 2, r.stderr); assert.equal(r.summary.rounds.length, limit);
@@ -791,25 +791,25 @@ test('task run limits persist across restarts, state directories and native work
   assert.equal(first.code, 0, first.stderr); assert.equal(taskRuns(file), 2);
   const second = await run(root, 'partial', ['--state-dir', path.join(root, 'other-state')]);
   assert.equal(second.code, 2, second.stderr);
-  assert.deepEqual(second.summary.rounds.map(row => row.task_run), [3, 4, 5]); assert.equal(taskRuns(file), 5);
+  assert.deepEqual(second.summary.rounds.map(row => row.task_run), [3]); assert.equal(taskRuns(file), 3);
   assert.match(fs.readFileSync(path.join(root, 'tasks/.worklogs/001.md'), 'utf8'), /Task run limit reached/);
   assert.match(fs.readFileSync(path.join(root, 'tasks/.worklogs/001.md'), 'utf8'), limitReview);
 });
 test('task run limits accept completion and PR review on the final allowed run', async t => {
   for (const [config, mode, expected] of [['', 'completed', 0], ['workflow: pr-review\n', 'in-review', 2]]) {
-    const root = fixture(t, config), file = task(root, '001'); setTaskRuns(file, 4);
+    const root = fixture(t, config), file = task(root, '001'); setTaskRuns(file, 2);
     const r = await run(root, mode);
     assert.equal(r.code, expected, r.stderr); assert.equal(r.summary.rounds[0].status, mode);
-    assert.equal(taskRuns(file), 5); assert.deepEqual(r.summary.blocked_tasks, []);
+    assert.equal(taskRuns(file), 3); assert.deepEqual(r.summary.blocked_tasks, []);
   }
 });
 test('task run limits skip already exhausted tasks without consuming worker rounds', async t => {
-  const root = fixture(t), file = task(root, '001', { priority: 'critical' }); setTaskRuns(file, 5);
+  const root = fixture(t), file = task(root, '001', { priority: 'critical' }); setTaskRuns(file, 3);
   task(root, '002');
   const r = await run(root, 'completed', ['--rounds', '1']);
   assert.equal(r.code, 0, r.stderr); assert.equal(r.summary.reason, 'round_limit');
   assert.deepEqual(r.summary.rounds.map(row => row.task_id), ['002']);
-  assert.equal(readTask(file).meta.status, 'blocked'); assert.equal(taskRuns(file), 5);
+  assert.equal(readTask(file).meta.status, 'blocked'); assert.equal(taskRuns(file), 3);
   assert.equal(r.summary.blocked_tasks[0].task_id, '001');
   assert.match(r.summary.blocked_tasks[0].review_request, limitReview);
   assert.match(fs.readFileSync(file, 'utf8'), limitReview);
@@ -1005,7 +1005,7 @@ test('taskmd transport preserves UTF-8 characters split across pipe chunks', asy
   assert.equal(text, 'árvíztűrő');
 });
 test('CLI rejects invalid caps and unsupported client controls before launch', () => {
-  assert.equal(parseArgs(['--project', '/tmp']).timeout, 5400);
+  assert.equal(parseArgs(['--project', '/tmp']).timeout, 7200);
   assert.equal(parseArgs(['--project', '/tmp', '--timeout', '60']).timeout, 60);
   for (const args of [['--rounds', '-1'], ['--rounds', 'NaN'], ['--timeout', '0'], ['--client', 'unknown'], ['--notify-on', 'unknown'], ['--worker']]) assert.throws(() => parseArgs(['--project', '/tmp', ...args]));
 });
