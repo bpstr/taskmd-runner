@@ -299,6 +299,8 @@ through the normal lease, including its stale-lock expiry.
 
 A worker log failure stops the worker and ends the run with `storage_error`.
 The task keeps its checkpoint and charged run so a replacement can resume it.
+If the Monitor outbox is full, an already verified connection can still receive
+the terminal report.
 If storage prevents terminal writes, the next launch reconciles the saved record
 and Monitor stream after space is available.
 

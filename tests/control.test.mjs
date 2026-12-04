@@ -181,8 +181,8 @@ test('a replacement lane reconciles a dead controller, reports a terminal Monito
   const summary = JSON.parse(fs.readFileSync(path.join(finished.run_dir, 'summary.json'), 'utf8'));
   assert.deepEqual(summary.rounds.map(round => [round.task_id, round.task_run, round.status]), [['001', 2, 'completed']]);
   const prompt = fs.readFileSync(path.join(finished.run_dir, '001-001', 'prompt.md'), 'utf8');
-  assert.match(prompt, /Aim to finish and verify within 60 minutes/);
-  assert.match(prompt, /Task run: 2 of 5 allowed runs/);
+  assert.match(prompt, /Aim to finish and verify within 90 minutes/);
+  assert.match(prompt, /Task run: 2 of 3 allowed runs/);
   assert.match(fs.readFileSync(file, 'utf8'), /Prepared checkpoint before disk exhaustion/);
   assert.match(fs.readFileSync(path.join(root, 'tasks', '002-task.md'), 'utf8'), /status: pending/);
 });

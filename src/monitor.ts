@@ -464,7 +464,18 @@ export class MonitorReporter {
     if (active?.connectionId === this.config.connectionId)
       saveMonitorConfig(this.config);
   }
+  private persistReport(terminal: boolean) {
+    try {
+      persist(this.file, this.state);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | undefined)?.code;
+      // An existing Monitor stream can still receive its terminal snapshot
+      // when the outbox cannot allocate space for a write.
+      if (!terminal || (code !== "ENOSPC" && code !== "EDQUOT")) throw error;
+    }
+  }
   async deliver() {
+    let terminal = false;
     try {
       await this.verify();
       // Generate a current observation immediately before sending. No live heartbeat backlog.
@@ -473,8 +484,9 @@ export class MonitorReporter {
         ? this.state.terminal
         : projectMonitor(this.record, this.state);
       if (!report) return;
+      terminal = report.run.terminal;
       this.state.replayBase = report;
-      persist(this.file, this.state);
+      this.persistReport(terminal);
       await this.request(report);
       delete this.state.initial;
       if (this.state.events.length) {
@@ -513,7 +525,7 @@ export class MonitorReporter {
       }
       this.failures = 0;
       this.nextAttempt = 0;
-      persist(this.file, this.state);
+      this.persistReport(terminal);
       this.diagnostic("accepted");
     } catch (error: any) {
       this.failures++;
@@ -538,7 +550,7 @@ export class MonitorReporter {
             ? "protocol_rejected"
             : "unreachable",
       );
-      persist(this.file, this.state);
+      this.persistReport(terminal);
     }
   }
   diagnostic(result: string) {
@@ -560,7 +572,7 @@ export class MonitorReporter {
     clearTimeout(this.timer);
     this.state.terminal = projectMonitor(this.record, this.state, true);
     try {
-      persist(this.file, this.state);
+      this.persistReport(true);
       let timer: NodeJS.Timeout | undefined;
       try {
         await Promise.race([

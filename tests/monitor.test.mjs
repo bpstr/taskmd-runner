@@ -123,6 +123,39 @@ test('terminal attention resolves per task after exit and retries a failed updat
   assert.equal((await flushMonitor()).attempted, 0);
 });
 
+test('a verified stream sends its terminal report even when the outbox is full', async t => {
+  const record = fixture(t), reports = [];
+  saveMonitorConfig(config);
+  const transport = async (_url, options) => {
+    reports.push(JSON.parse(options.body));
+    return accepted();
+  };
+  const reporter = new MonitorReporter(record, { config, timers: false, transport });
+  await reporter.send();
+  assert.equal(reports.at(-1).run.terminal, false);
+  const originalOutbox = fs.readFileSync(reporter.file, 'utf8');
+  const write = fs.writeFileSync;
+  t.mock.method(fs, 'writeFileSync', (file, ...args) => {
+    if (typeof file === 'string' && file.startsWith(`${reporter.file}.`) && file.endsWith('.tmp')) {
+      throw Object.assign(new Error('prepared full disk'), { code: 'ENOSPC' });
+    }
+    return write(file, ...args);
+  });
+  Object.assign(record, {
+    reason: 'storage_error', exitCode: 1, endedAt: new Date().toISOString(),
+    roadmapState: 'stopped', processState: 'exited',
+  });
+  await reporter.finish();
+  assert.equal(reports.length, 2);
+  assert.equal(reports[1].run.terminal, true);
+  assert.equal(reports[1].run.terminal_outcome, 'failed');
+  assert.equal(reports[1].run.heartbeat_expected, false);
+  assert.equal(reports[1].process.state, 'exited');
+  assert.equal(diagnostics().last_delivery.result, 'accepted');
+  assert.equal(fs.readFileSync(reporter.file, 'utf8'), originalOutbox);
+  assert.ok(!fs.existsSync(`${reporter.file}.publisher`));
+});
+
 test('publisher sends current state before sparse history, retains failures and replays terminal state', async t => {
   const record = fixture(t), reports = [];
   const transport = async (_url, options) => { reports.push(JSON.parse(options.body)); return accepted(); };
