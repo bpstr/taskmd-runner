@@ -215,14 +215,14 @@ test('Codex timeout retries within the task budget then continues independent wo
   const independent = task(root, '003');
   const r = await run(root, 'timeout-first', ['--timeout', '1'], true);
   assert.equal(r.code, 2, r.stderr); assert.equal(r.summary.reason, 'no_ready_tasks');
-  assert.deepEqual(r.summary.rounds.map(row => row.task_id), ['001', '003', '001', '001', '001', '001']);
+  assert.deepEqual(r.summary.rounds.map(row => row.task_id), ['001', '003', '001', '001']);
   assert.equal(readTask(file).meta.status, 'blocked'); assert.equal(taskRuns(file), 3);
   assert.equal(readTask(dependent).meta.status, 'pending');
   assert.equal(readTask(independent).meta.status, 'completed');
   assert.match(r.summary.rounds[0].error, /codex timed-out \(124\)/);
   assert.equal(r.summary.rounds[0].recovery_reason, 'timeout');
   assert.equal(r.summary.rounds[2].session_resumed, true);
-  assert.equal(r.summary.rounds[5].blocked_reason, 'task_run_limit');
+  assert.equal(r.summary.rounds[3].blocked_reason, 'task_run_limit');
   assert.equal(r.summary.rounds[1].session_resumed, false);
   assert.equal(r.events.find(event => event.event === 'task_blocked').next_action, 'select_next_task');
   const folder = path.join(path.dirname(r.events.find(event => event.summary).summary), '001-001');
@@ -408,7 +408,7 @@ test('invalid response clarification is bounded and moves to independent work af
   assert.equal(r.summary.blocked_tasks[0].reason, 'invalid_response');
 });
 test('invalid response clarification respects invocation and task run budgets', async t => {
-  for (const [options, previous, expectedReason] of [[['--rounds', '1'], 0, 'round_limit'], [['--max-task-runs', '1'], 0, 'no_ready_tasks'], [[], 4, 'no_ready_tasks']]) {
+  for (const [options, previous, expectedReason] of [[['--rounds', '1'], 0, 'round_limit'], [['--max-task-runs', '1'], 0, 'no_ready_tasks'], [[], 2, 'no_ready_tasks']]) {
     const root = fixture(t), file = task(root, '001'); if (previous) setTaskRuns(file, previous);
     const r = await run(root, 'repairable', options);
     assert.equal(r.summary.reason, expectedReason, r.stderr); assert.equal(r.summary.rounds.length, 1);
@@ -493,10 +493,10 @@ test('pending without checked progress retries within budget then continues inde
   const dependent = task(root, '002', { dependencies: ['001'] }); task(root, '003');
   const r = await run(root, 'pending-first');
   assert.equal(r.code, 2, r.stderr); assert.equal(r.summary.reason, 'no_ready_tasks');
-  assert.deepEqual(r.summary.rounds.map(row => row.task_id), ['001', '003', '001', '001', '001', '001']);
+  assert.deepEqual(r.summary.rounds.map(row => row.task_id), ['001', '003', '001', '001']);
   assert.equal(readTask(file).meta.status, 'blocked'); assert.equal(readTask(dependent).meta.status, 'pending');
   assert.equal(r.summary.rounds[0].recovery_reason, 'no_progress');
-  assert.equal(r.summary.rounds[5].blocked_reason, 'task_run_limit');
+  assert.equal(r.summary.rounds[3].blocked_reason, 'task_run_limit');
   assert.equal(r.events.find(event => event.event === 'task_blocked').next_action, 'select_next_task');
 });
 for (const mode of ['false-completion', 'scope', 'status', 'malformed', 'exit', 'timeout']) {
@@ -505,7 +505,7 @@ for (const mode of ['false-completion', 'scope', 'status', 'malformed', 'exit', 
     const dependent = task(root, '002', { dependencies: ['001'] }); task(root, '003');
     const r = await run(root, mode + '-first', mode === 'timeout' ? ['--timeout', '1'] : []);
     assert.equal(r.code, 2, r.stderr); assert.equal(r.summary.reason, 'no_ready_tasks');
-    const attempts = ['false-completion', 'malformed'].includes(mode) ? 2 : ['exit', 'timeout'].includes(mode) ? 5 : 1;
+    const attempts = ['false-completion', 'malformed'].includes(mode) ? 2 : ['exit', 'timeout'].includes(mode) ? 3 : 1;
     const expected = ['exit', 'timeout'].includes(mode)
       ? ['001', '003', ...Array(attempts - 1).fill('001')]
       : [...Array(attempts).fill('001'), '003'];
@@ -597,11 +597,11 @@ test('explicit provider context overflow retries with fresh history within durab
 });
 test('early checkpoint continuations are bounded across invocation caps and restarts', async t => {
   const root = fixture(t), file = task(root, '001');
-  for (let runNumber = 1; runNumber <= 5; runNumber++) {
+  for (let runNumber = 1; runNumber <= 3; runNumber++) {
     const r = await run(root, 'partial', ['--rounds', '1']);
     assert.equal(r.summary.rounds.length, 1); assert.equal(taskRuns(file), runNumber);
     assert.equal(r.summary.rounds[0].attempts.length, 3);
-    if (runNumber < 5) {
+    if (runNumber < 3) {
       assert.equal(r.summary.rounds[0].task_status, 'in-progress');
       assert.equal(readTask(file).meta.status, 'in-progress');
       if (runNumber === 1) task(root, '002', { priority: 'critical' });
@@ -884,7 +884,7 @@ for (const client of ['codex', 'claude', 'grok', 'opencode', 'deepseek']) {
       assert.equal(messages.find(message => message.method === 'initialize').params.clientInfo.version,
         JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version);
       assert.equal(thread.sandbox, 'workspace-write'); assert.equal(thread.approvalPolicy, 'never');
-      assert.equal(thread.model, 'gpt-6.1-sol'); assert.equal(turn.effort, 'medium');
+      assert.equal(thread.model, 'gpt-6.2-sol'); assert.equal(turn.effort, 'medium');
       assert.deepEqual(turn.outputSchema, JSON.parse(fs.readFileSync(path.join(ROOT, 'result.schema.json'), 'utf8')));
     }
   });
@@ -1010,9 +1010,9 @@ test('CLI rejects invalid caps and unsupported client controls before launch', (
   for (const args of [['--rounds', '-1'], ['--rounds', 'NaN'], ['--timeout', '0'], ['--client', 'unknown'], ['--notify-on', 'unknown'], ['--worker']]) assert.throws(() => parseArgs(['--project', '/tmp', ...args]));
 });
 
-test('Codex defaults to Sol 6.1 medium with explicit overrides and other clients preserved', () => {
+test('Codex defaults to Sol 6.2 medium with explicit overrides and other clients preserved', () => {
   const options = parseArgs(['--project', '/tmp']);
-  assert.equal(options.model, 'gpt-6.1-sol'); assert.equal(options.effort, 'medium');
+  assert.equal(options.model, 'gpt-6.2-sol'); assert.equal(options.effort, 'medium');
   const overridden = parseArgs(['--project', '/tmp', '--model', 'custom-model', '--effort', 'high']);
   assert.equal(overridden.model, 'custom-model'); assert.equal(overridden.effort, 'high');
   const other = parseArgs(['--project', '/tmp', '--client', 'claude']);

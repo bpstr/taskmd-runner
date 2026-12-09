@@ -1,6 +1,6 @@
 {
   "name": "@bpstr/taskmd-runner",
-  "version": "0.4.4",
+  "version": "1.0.0",
   "description": "Sequential taskmd execution through coding-agent CLI clients",
   "type": "module",
   "bin": {
@@ -21,7 +21,7 @@
     "THIRD_PARTY_NOTICES"
   ],
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && node scripts/build-queue-app.mjs",
     "test": "npm run build && node --test tests/*.test.mjs",
     "prepack": "npm run build"
   },
@@ -33,8 +33,10 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@modelcontextprotocol/ext-apps": "2.0.4",
     "@types/node": "22.19.15",
     "@types/proper-lockfile": "4.1.4",
+    "esbuild": "0.28.2",
     "typescript": "5.9.3"
   },
   "repository": {

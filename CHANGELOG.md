@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.0
+
+- Open a live MCP App for a run's queue, active task, and completion progress.
+- Persist blocker events for replay and MCP resource subscriptions. Add a shell
+  listener and an opt-in, one-shot wake for an exact Codex session.
+- Default Codex workers to `gpt-6.2-sol` with `medium` reasoning effort.
+
 ## 0.4.4 — 2026-11-15
 
 - Add `opencode` and `deepseek` as built-in clients through `@bpstr/agent-adapter` 0.2.0.

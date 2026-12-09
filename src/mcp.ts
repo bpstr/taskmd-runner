@@ -1,10 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { McpServer } from '@modelcontextprotocol/server';
+import { setTimeout as delay } from 'node:timers/promises';
+import { McpServer, ResourceTemplate } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import * as z from 'zod/v4';
 import { CLIENT_NAMES } from '@bpstr/agent-adapter';
-import { controlRun, launchRun, listRuns, requestRun, runStatus } from './control.js';
+import { controlRun, launchRun, listRuns, requestRun, runEvents, runQueue, runStatus } from './control.js';
+import { privateDir } from './monitor-state.js';
+import { eventRunId, eventsRoot, eventUri, validRunId } from './run-observations.js';
 
 const result = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value) }] });
 const guarded = async (work: () => Promise<unknown>) => {
@@ -12,6 +15,61 @@ const guarded = async (work: () => Promise<unknown>) => {
   catch (error) { return { ...result({ error: error instanceof Error ? error.message : String(error) }), isError: true }; }
 };
 const annotations = (readOnly: boolean) => ({ readOnlyHint: readOnly, destructiveHint: !readOnly, openWorldHint: false });
+const queueUri = 'ui://taskmd-runner/queue-v1.html';
+const appMime = 'text/html;profile=mcp-app';
+const queuePage = z.object({ run_id: z.string().uuid(), offset: z.number().int().nonnegative().default(0),
+  limit: z.number().int().min(1).max(50).default(20) }).strict();
+
+function registerObservations(server: McpServer) {
+  server.registerResource('Runner queue', queueUri, { mimeType: appMime }, uri => ({ contents: [{
+    uri: uri.href, mimeType: appMime, text: fs.readFileSync(new URL('./queue-app.html', import.meta.url), 'utf8'),
+    _meta: { ui: { csp: {}, prefersBorder: true } },
+  }] }));
+  server.registerTool('runner_queue', {
+    description: 'Open the live queue and completion progress for an exact run ID. Also returns a paginated queue as data.',
+    inputSchema: queuePage, annotations: annotations(true), _meta: { ui: { resourceUri: queueUri } },
+  }, async input => {
+    try {
+      const queue = await runQueue(input.run_id, input.offset, input.limit);
+      return { ...result(queue), structuredContent: queue };
+    } catch (error) { return { ...result({ error: error instanceof Error ? error.message : String(error) }), isError: true }; }
+  });
+  server.registerTool('runner_events', {
+    description: 'Replay durable blocker events for an exact run ID. Continue with next_after. Optionally wait for a new event or run exit.',
+    inputSchema: z.object({ run_id: z.string().uuid(), after: z.number().int().nonnegative().default(0),
+      limit: z.number().int().min(1).max(50).default(20), wait_seconds: z.number().int().min(0).max(25).default(0) }).strict(),
+    annotations: annotations(true),
+  }, (input, ctx) => guarded(async () => {
+    const deadline = Date.now() + input.wait_seconds * 1000;
+    for (;;) {
+      const page = runEvents(input.run_id, input.after, input.limit);
+      if (page.events.length || page.closed || Date.now() >= deadline) return page;
+      await delay(Math.min(500, Math.max(0, deadline - Date.now())), undefined, { signal: ctx.mcpReq.signal });
+    }
+  }));
+  const uriTemplate = new ResourceTemplate('taskmd-runner://runs/{run_id}/events', { list: undefined });
+  server.registerResource('Run blocker events', uriTemplate, { mimeType: 'application/json' }, uri => {
+    const id = eventRunId(uri.href);
+    if (!id) throw new Error('Invalid run event resource');
+    const page = runEvents(id, 'recent', 20);
+    return { contents: [{ uri: uri.href, mimeType: 'application/json', text: JSON.stringify(page) }] };
+  });
+  const legacySubscriptions = new Set<string>();
+  server.server.setRequestHandler('resources/subscribe', request => {
+    const id = eventRunId(request.params.uri);
+    if (!id) throw new Error('Unknown run event resource');
+    runEvents(id, 0, 0); // Resolve the exact registered run before subscribing.
+    if (legacySubscriptions.size >= 128 && !legacySubscriptions.has(id)) throw new Error('Subscription limit reached');
+    legacySubscriptions.add(id);
+    return {};
+  });
+  server.server.setRequestHandler('resources/unsubscribe', request => {
+    const id = eventRunId(request.params.uri);
+    if (id) legacySubscriptions.delete(id);
+    return {};
+  });
+  return legacySubscriptions;
+}
 const startSchema = z.object({
   project: z.string().min(1).refine(path.isAbsolute, 'Use an absolute workspace path'),
   lane: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/).default('main'),
@@ -45,7 +103,7 @@ export function createRunnerMcp(self = false) {
     endpoint: process.env.TASKMD_RUNNER_SELF_ENDPOINT, token: process.env.TASKMD_RUNNER_SELF_TOKEN };
   if (scoped && (!identity.run_id || !identity.endpoint || !identity.token)) throw new Error('Self MCP requires a runner worker environment');
   const version = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
-  const server = new McpServer({ name: 'taskmd-runner', version });
+  const server = new McpServer({ name: 'taskmd-runner', version }, scoped ? undefined : { capabilities: { resources: { subscribe: true } } });
   const id = scoped ? z.string().uuid().optional().describe('Omit to target this run') : z.string().uuid();
   const checkSelf = (requested?: string) => {
     if (scoped && requested && requested !== identity.run_id) throw new Error('Worker MCP can control only its own run');
@@ -69,6 +127,18 @@ export function createRunnerMcp(self = false) {
     return scoped ? requestRun(identity, input.action) : controlRun(input.run_id!, input.action);
   }));
   if (!scoped) {
+    const subscriptions = registerObservations(server);
+    // Modern stdio routes updates to subscriptions/listen. Legacy sessions opt in above.
+    try {
+      const watcher = fs.watch(privateDir(eventsRoot()), { persistent: false }, (event, name) => {
+        const [id, sequence, extension, extra] = name?.split('.') ?? [];
+        if (event !== 'rename' || extension !== 'json' || extra !== undefined || !validRunId(id ?? '') || !/^\d+$/.test(sequence)) return;
+        if (server.server.getClientVersion() && !subscriptions.has(id)) return;
+        void server.server.sendResourceUpdated({ uri: eventUri(id) }).catch(() => {});
+      });
+      watcher.on('error', () => watcher.close());
+      server.server.onclose = () => watcher.close();
+    } catch (error) { console.error(`Runner event notifications unavailable: ${String(error)}`); }
     server.registerTool('runner_list', {
       description: 'Discover active local runs across workspaces, newest first. Include exited runs on request. Paginated; unreachable is not proof of exit.',
       inputSchema: z.object({ project: z.string().optional(), offset: z.number().int().nonnegative().default(0),
@@ -97,7 +167,7 @@ export function createRunnerMcp(self = false) {
 export async function serveMcp(self = false) {
   // Validate scope before waiting for the client's first message.
   const server = createRunnerMcp(self);
-  const handle = serveStdio(() => server, { onerror: error => console.error(error.message) });
+  const handle = serveStdio(() => server, { onerror: error => console.error(error.message), maxSubscriptions: 128 });
   const close = () => { void handle.close(); };
   process.once('SIGINT', close); process.once('SIGTERM', close);
   process.stdin.once('end', close);

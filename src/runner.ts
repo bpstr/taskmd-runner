@@ -17,6 +17,8 @@ import { taskBlockerResolved } from './monitor-replay.js';
 import { atomicJson, withoutMonitorCredentials } from './monitor-state.js';
 import { RunControl } from './control.js';
 import { writeDiagnostics } from './diagnostics.js';
+import { sanitize } from './monitor-state.js';
+import { saveBlocker, saveQueue, type QueueTask } from './run-observations.js';
 
 const HERE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export interface Options extends NotificationOptions {
@@ -63,6 +65,7 @@ class WorkerFailure extends Error {
   constructor(message: string, public kind: string, public metrics?: Record<string, unknown>) { super(message); }
 }
 class StorageFailure extends Error {}
+class BlockerPublicationFailure extends StorageFailure {}
 const isStorageFailure = (error: unknown) => error instanceof StorageFailure ||
   ['ENOSPC', 'EDQUOT'].includes((error as NodeJS.ErrnoException | undefined)?.code ?? '');
 interface Clarification { folder: string; error: string; sessionId?: string; }
@@ -101,6 +104,10 @@ export class Runner {
   private monitorBlockers = new Map<string, { taskPath: string; reason: string }>();
   private monitorSequence = 0;
   private control?: RunControl;
+  private queue = new Map<string, QueueTask>();
+  private queueFingerprint?: string;
+  private queueError?: string;
+  private blockerSequence = 0;
   private async controlCheckpoint() {
     if (this.control?.status.state !== 'pausing' || !this.signal) return false;
     if (this.monitor) { this.monitor.record.processState = 'waiting'; this.monitor.record.waitReason = 'paused'; }
@@ -177,7 +184,43 @@ export class Runner {
     }
     throw new Error('Scoped selection reached 4096 candidates; narrow the taskmd filters');
   }
-  async status(id: string, status: string) { await this.cli('set', id, '--status', status); }
+  private queueWarning(error: unknown) {
+    const message = String(error);
+    if (this.queueError !== message) console.warn(JSON.stringify({ event: 'queue_snapshot_error', error: message }));
+    this.queueError = message;
+  }
+  private publishQueue() {
+    if (!this.control) return;
+    const fingerprint = JSON.stringify([...this.queue.values()]);
+    if (fingerprint === this.queueFingerprint) return;
+    try {
+      saveQueue(this.control.status.run_id, this.queue.values());
+      this.queueFingerprint = fingerprint;
+      this.queueError = undefined;
+    } catch (error) { this.queueWarning(error); }
+  }
+  private async refreshQueue(): Promise<Record<string, any>[] | undefined> {
+    try {
+      const tasks = await this.cliJson('list', '--format', 'json', ...this.filters);
+      if (!Array.isArray(tasks)) throw new Error('Unexpected taskmd list response');
+      const visible: QueueTask[] = [];
+      for (const task of tasks) {
+        if (task.remote_only || !this.inScope(task) || task.id == null) continue;
+        const id = String(task.id);
+        visible.push({ id, title: typeof task.title === 'string' ? sanitize(task.title).slice(0, 256) : id,
+          status: String(effectiveStatus(task) ?? 'unknown') });
+      }
+      // Status filters can remove an accepted task from subsequent listings. Keep it in the observed cohort.
+      for (const task of visible) this.queue.set(task.id, task);
+      this.publishQueue();
+      return tasks;
+    } catch (error) { this.queueWarning(error); }
+  }
+  async status(id: string, status: string) {
+    await this.cli('set', id, '--status', status);
+    const task = this.queue.get(id);
+    if (task) { task.status = status; this.publishQueue(); }
+  }
   private skipTask(id: string, reason: string) {
     this.taskSessions.delete(id);
     this.unavailableTasks.set(id, reason);
@@ -198,10 +241,15 @@ export class Runner {
   }
   private async reportBlocked(row: Record<string, any>, folder?: string) {
     const blocked = { task_id: row.task_id, task_path: row.task_path, task_runs: row.task_run,
-      reason: row.blocked_reason || 'worker_blocked', limit: row.task_run_limit,
+      reason: row.blocked_reason || 'worker_blocked', limit: row.task_run_limit, occurred_at: now(),
       ...(row.review_request ? { review_request: row.review_request } : {}),
       ...(row.error ? { error: row.error } : {}), ...(folder ? { receipt: path.join(folder, 'receipt.json') } : {}) };
     this.blockedTasks.push(blocked);
+    if (this.control) {
+      try { saveBlocker(this.control.status.run_id, this.blockerSequence + 1, blocked.task_id, blocked.reason); }
+      catch (error) { throw new BlockerPublicationFailure(`Committed blocker event could not be saved: ${String(error)}`, { cause: error }); }
+      this.blockerSequence++;
+    }
     if (this.monitor) {
       this.monitorBlockers.set(blocked.task_id, { taskPath: blocked.task_path, reason: blocked.reason });
       this.refreshMonitorAttention();
@@ -259,6 +307,7 @@ export class Runner {
     const report = { reason, rounds: this.rows.length, ...(diagnostics ? { diagnostics } : {}) };
     try {
       atomicJson(summary, { reason, exit_code: code, client: this.args.client, rounds: this.rows, blocked_tasks: this.blockedTasks,
+        ...(storageError instanceof BlockerPublicationFailure ? { blocker_event_pending: true } : {}),
         skipped_tasks: [...this.unavailableTasks].map(([task_id, reason]) => ({ task_id, reason })),
         ...(this.gitSync ? { git_sync: this.gitSync.state() } : {}), ...(this.lockError ? { lock_error: this.lockError } : {}),
         ...(diagnostics ? { diagnostics } : {}), ...(storageError ? { storage_error: String(storageError) } : {}), ended_at: endedAt });
@@ -471,8 +520,9 @@ export class Runner {
         }
         this.refreshMonitorAttention();
         const selected = await this.nextTasks();
+        const snapshotTasks = await this.refreshQueue();
         if (!selected.length) {
-          const remaining = await this.cliJson('list', '--format', 'json', ...this.filters);
+          const remaining = snapshotTasks ?? await this.cliJson('list', '--format', 'json', ...this.filters);
           if (!Array.isArray(remaining)) throw new Error('Unexpected taskmd list response');
           const unfinished = remaining.some(task => this.inScope(task) && !['completed', 'cancelled'].includes(effectiveStatus(task)));
           return await this.finish(unfinished ? 'no_ready_tasks' : 'empty', unfinished ? 2 : 0);
@@ -627,6 +677,7 @@ export class Runner {
             break;
           } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
+            if (error instanceof BlockerPublicationFailure) return await this.finish('storage_error', 1, error);
             if (isStorageFailure(error)) {
               Object.assign(row, { status: 'interrupted', recovery_reason: 'storage_error', error: message, ended_at: now() });
               try { atomicJson(path.join(folder, 'receipt.json'), row); } catch {}

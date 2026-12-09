@@ -2,6 +2,9 @@ Local MCP control uses @modelcontextprotocol/server and @modelcontextprotocol/co
 under Apache-2.0, and Zod under MIT. These npm dependencies retain their licenses
 in their installed packages. https://github.com/modelcontextprotocol/typescript-sdk
 
+The bundled queue view uses MCP Apps, the MCP TypeScript SDK and Zod. Their
+license texts are included in dist/queue-app.LICENSE.txt.
+
 Monitoring configuration and delivery adapted from @bpstr/roadmap-runner.
 
 MIT License

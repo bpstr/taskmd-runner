@@ -1078,3 +1078,42 @@ prepared runner reporting checks passed. The prepared tests use a loopback
 receiver and no model calls. The selectors took under four seconds after the
 build. Their coverage is limited to reporting and replay, so no wider runner
 suite was needed.
+
+## Runner 1.0.0 MCP queue and blocker wake
+
+Verify the existing stdio controller with prepared taskmd fixtures, covering a
+paused queue, completed progress, scoped worker tools, blocker replay after
+reconnect, subscription delivery, and the CLI wake command with a fake Codex
+executable. Check the launched default model and effort against the existing
+fake Codex fixture. Exercise the queue view in a mocked MCP App host and pack
+the release candidate to check that the standalone HTML and licenses ship.
+Run the runner and control fixture files because queue capture and blocker
+publication share their scheduling and recovery paths. Reuse earlier Monitor
+and Git evidence for behavior outside those paths. Expected time is under two
+minutes for the fixture suites and about one minute for the app and package
+checks. All provider responses are prepared. No live model or published package
+is needed for these checks.
+
+The MCP Apps SDK supplies the sandbox handshake and host tool bridge. Standard
+resource subscriptions signal change, while a cursor replays blocker events
+after a disconnect. The detached watcher uses Codex's documented exact session
+resume. Claude Code Channels deliver incoming events to an open, enabled
+session, and the runner's shell listener can feed a host-specific integration.
+[MCP Apps overview](https://apps.extensions.modelcontextprotocol.io/api/documents/overview.html) ·
+[MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28) ·
+[Codex non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode) ·
+[Claude Code Channels](https://code.claude.com/docs/en/channels)
+
+A headless Chrome fixture exercised a sandboxed iframe with live progress,
+pagination, escaped task text and teardown. A clean temporary install of the
+packed tarball reported 1.0.0, initialized the MCP server and loaded the bundled
+queue HTML. The installed Codex CLI accepted the wake command's options in
+help mode. A live model turn and rendering inside a specific MCP desktop host
+remain unverified.
+
+The initial runner and control batch exercised 109 fixtures in 76 seconds.
+Six stale five-run expectations also failed on the base commit and now follow
+its three-run default. The 12 selected runner cases passed after correction.
+All 10 control fixtures passed in five seconds after fixing replay pagination
+and making the single-stream startup replay fixture's order deterministic.
+The browser and package checks use temporary profiles and installations.

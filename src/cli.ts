@@ -11,7 +11,7 @@ Select pending taskmd work, claim it, run one worker, validate and repeat.
 
   --version              Print the installed package version
   --lane NAME            Workspace lane identity (default main, or task-prefix scope)
-  mcp [--self]           Serve local runner control over MCP stdio
+  mcp [--self]           Serve runner control, the queue app, and events over MCP stdio
   --client NAME          ${CLIENT_NAMES.join(', ')} (default codex)
   --rounds N             Maximum worker rounds; 0 drains ready work (default 0)
   --max-task-runs N      Maximum runs per task across restarts (default 3)
@@ -20,7 +20,7 @@ Select pending taskmd work, claim it, run one worker, validate and repeat.
   --filter EXPR          Repeatable taskmd filter
   --task-prefix PATH     Allow a task-directory subtree; repeat for alternatives
   --timeout SECONDS      Hard timeout per task run (default 7200 seconds, 2 hours)
-  --model NAME           Codex default gpt-6.1-sol; other clients inherit configuration
+  --model NAME           Codex default gpt-6.2-sol; other clients inherit configuration
   --effort LEVEL         Codex default medium; other clients inherit configuration
   --permissions POLICY  default or bypass (explicit unattended permission opt-in)
   --sandbox MODE         Codex workspace-write (default) or danger-full-access
@@ -44,6 +44,8 @@ Select pending taskmd work, claim it, run one worker, validate and repeat.
   notifications request-permission   macOS notification setup
   monitor configure --url URL [--api-key-stdin] [--label NAME]
   monitor test|status|enable|disable|flush [--json]   Roadmap Monitor reporting
+  events wait RUN_ID [--after N]   Wait for the next blocker and print JSON
+  events wake RUN_ID --codex-thread UUID [--detach]   Wake a named Codex session once
 `;
 export function parseArgs(argv: string[]): Options {
   const options: Options = { project: '', taskmd: 'taskmd', filter: [], rounds: 0, maxTaskRuns: 3, blockAfterRuns: 3, timeout: 7200, client: 'codex', sandbox: 'workspace-write', permissions: 'default', notify: 'attention', notifyOn: [], gitSync: false, gitRepo: [], gitConflicts: 'skip' };
@@ -96,7 +98,7 @@ export function parseArgs(argv: string[]): Options {
   if (!options.gitSync && !options.gitIntegrationBranch && (options.gitRepo.length || options.gitConflicts === 'worker')) throw new Error('--git-repo and --git-conflicts worker require --git-sync or --git-integration-branch');
   if (options.notifyOn.some(event => !notificationEvents.includes(event))) throw new Error('Unknown notification event');
   if (options.client === 'codex') {
-    options.model ??= 'gpt-6.1-sol';
+    options.model ??= 'gpt-6.2-sol';
     options.effort ??= 'medium';
   }
   return options;
@@ -117,6 +119,10 @@ export async function main(argv: string[]): Promise<number> {
   const controller = new AbortController(); const stop = () => controller.abort();
   process.on('SIGINT', stop); process.on('SIGTERM', stop);
   try {
+    if (argv[0] === 'events') {
+      const { eventsCommand } = await import('./events-cli.js');
+      return await eventsCommand(argv.slice(1), controller.signal);
+    }
     if (argv[0] === 'monitor') { await monitorCommand(argv.slice(1)); return 0; }
     if (argv[0] === 'notifications') {
       if (argv.length !== 2 || argv[1] !== 'request-permission') throw new Error('Use notifications request-permission');

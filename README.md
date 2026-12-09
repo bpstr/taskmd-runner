@@ -88,7 +88,7 @@ ranked candidates and fails for review if that bound is exhausted. Recheck the
 owning checkout at claim time; symlinks cannot widen an allowed subtree.
 The default Codex sandbox is `workspace-write`; select `danger-full-access` only
 in an environment where the task already authorizes that access. Model and effort
-default to `gpt-6.1-sol` and `medium` for Codex; explicit flags override them.
+default to `gpt-6.2-sol` and `medium` for Codex; explicit flags override them.
 Other clients inherit their configuration. `--timeout` sets the hard deadline for
 each task run in seconds (default 7200, or 2 hours). Workers aim to finish and
 verify within 90 minutes when the timeout allows. At 90 minutes, record a
@@ -267,6 +267,8 @@ args = ["mcp"]
 | `runner_list` | Discover active local runs across workspaces; filter by project, paginate, or set `include_exited` for history |
 | `runner_start` | Start a detached runner with an absolute project path, lane and typed CLI options |
 | `runner_status` | Read compact status by exact `run_id`; pass `since_revision` for a small unchanged response |
+| `runner_queue` | Open the live queue with task status, active task, and completion progress. Accepts `offset` and `limit`. |
+| `runner_events` | Replay or wait for blocker events. Pass `next_after` from each result as the next `after` cursor. |
 | `runner_control` | Send `pause`, `resume` or `stop` to an exact `run_id` |
 
 Start options use snake_case, for example `task_prefixes: ["api"]`,
@@ -313,6 +315,53 @@ finish its normal result without waiting for `paused`. Other clients can connect
 Connections receiving these environment variables also scope themselves to the current run.
 This limits tool targeting; it is not an OS sandbox against a worker that already
 has access to the user's files and processes.
+
+### Live queue and progress
+
+Call `runner_queue` with the run ID from `runner_start` or `runner_list`. An
+MCP Apps-capable host opens the queue inline. The app refreshes the visible
+page while the run is active, shows the running task even when it is on another
+page, and keeps the final snapshot available after exit. Other hosts can use
+the same tool's JSON response.
+
+Progress counts completed tasks out of the tasks observed in the run's local,
+filtered scope, excluding cancelled tasks. Tasks that move out of a status
+filter stay in the observed queue, keeping the denominator stable as they
+finish. A filtered or round-limited run can stop before it reaches 100%.
+Taskmd still determines which task runs next. Runs created before 1.0 can have
+status and receipts without a saved queue snapshot.
+
+### Blocker events and agent wake
+
+`runner_events` returns persistent `task.blocked` events once a blocker is
+committed. Read from `after: 0` for backlog and advance to `next_after`. Use
+`wait_seconds` (up to 25) for a bounded wait. A `closed` page means the run
+exited, and `has_more` indicates another page. Subscribers can listen to
+`taskmd-runner://runs/RUN_ID/events` using `subscriptions/listen` on MCP
+2026-07-28 or `resources/subscribe` on legacy MCP. An update signals that the
+journal changed. Replay with `runner_events` after reconnecting to cover any
+missed notifications. The resource itself returns the latest 20 events.
+
+For a shell or another agent host, `taskmd-runner events wait RUN_ID --after 0`
+prints the next blocker as JSON. It exits with status 2 when the run finishes
+with no later blocker. Use the event's `sequence` as the next `--after` value.
+
+For Codex, arm a one-shot wake when handing off an idle session. Run the command
+from that session's workspace with access to the same Codex history.
+
+```sh
+taskmd-runner events wake RUN_ID --codex-thread THREAD_UUID --detach
+```
+
+The watcher survives the originating MCP connection. It resumes the named
+Codex session for one attention turn with a read-only shell sandbox and saves the cursor after
+success. Use the same command to arm the next wake. Omit `--detach` to wait
+in the foreground. Detached mode prints a private log path. If resume fails,
+the last confirmed cursor remains in place for an explicit retry. If Codex
+completes but the cursor write fails, check the thread before retrying.
+Waking a session runs a Codex turn under the existing account and can use its
+quota. Hosts that only display MCP notifications can still replay events
+through the tool or use the shell listener to trigger their own integration.
 
 Controllers bind authenticated, random loopback ports. Private controller records
 and launch logs live under the user-level runner state directory's `control/`

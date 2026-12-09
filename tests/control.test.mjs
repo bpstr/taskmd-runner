@@ -4,13 +4,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
 import { createServer } from 'node:http';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { RunControl, controlRoot, runStatus, controlRun, requestRun, listRuns } from '../dist/control.js';
 import { parseArgs } from '../dist/cli.js';
 import { projectMonitor } from '../dist/monitor.js';
+import { eventUri, saveBlocker } from '../dist/run-observations.js';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const cli = path.join(ROOT, 'bin/taskmd-runner.js');
@@ -44,26 +46,34 @@ async function controller(t, project, lane = 'main', onChange = () => {}) {
   const control = new RunControl(project, lane, path.join(project, 'evidence'), onChange);
   await control.open(); cleanup(t, () => control.close()); return control;
 }
-async function mcp(t, extraEnv = {}, self = false) {
+async function mcp(t, extraEnv = {}, self = false, modern = false) {
   const child = spawn(process.execPath, [cli, 'mcp', ...(self ? ['--self'] : [])], {
     env: { ...process.env, TASKMD_MONITOR: 'off', CODEX_HOME: path.join(controlRoot(), 'prepared-profile'), ...extraEnv },
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   let next = 0, stderr = '';
   const pending = new Map();
+  const notifications = [];
   const exited = new Promise(resolve => child.once('exit', resolve));
   child.stderr.on('data', chunk => { stderr += chunk; });
   createInterface({ input: child.stdout }).on('line', line => {
     const message = JSON.parse(line); const request = pending.get(message.id);
+    if (message.method) notifications.push(message);
     if (!request) return;
     pending.delete(message.id); clearTimeout(request.timer);
     if (message.error) request.reject(new Error(JSON.stringify(message.error))); else request.resolve(message.result);
   });
+  const send = (method, params, id) => {
+    const envelope = modern ? { _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+      'io.modelcontextprotocol/clientInfo': { name: 'prepared-test', version: '1' },
+      'io.modelcontextprotocol/clientCapabilities': {} } } : {};
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params: { ...params, ...envelope } }) + '\n');
+  };
   const call = (method, params = {}) => new Promise((resolve, reject) => {
     const id = ++next;
     const timer = setTimeout(() => { pending.delete(id); reject(new Error(`MCP timeout ${method}: ${stderr}`)); }, 12000);
     pending.set(id, { resolve, reject, timer });
-    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+    send(method, params, id);
   });
   const close = async () => {
     for (const item of pending.values()) { clearTimeout(item.timer); item.reject(new Error('Test ended')); }
@@ -72,11 +82,14 @@ async function mcp(t, extraEnv = {}, self = false) {
     await exited; clearTimeout(timer);
   };
   cleanup(t, close);
-  await call('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'prepared-test', version: '1' } });
-  child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
-  return { call, close, tool: async (name, args = {}) => {
+  if (modern) await call('server/discover');
+  else {
+    await call('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'prepared-test', version: '1' } });
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+  }
+  return { call, send, close, notifications, tool: async (name, args = {}) => {
     const result = await call('tools/call', { name, arguments: args });
-    return { value: JSON.parse(result.content[0].text), error: result.isError || false };
+    return { value: JSON.parse(result.content[0].text), error: result.isError || false, structured: result.structuredContent };
   } };
 }
 function project(dir, name, tasks = ['001', '002']) {
@@ -126,7 +139,8 @@ test('a replacement lane reconciles a dead controller, reports a terminal Monito
   await new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve); });
   assert.throws(() => process.kill(child.pid, 0), { code: 'ESRCH' });
 
-  const id = randomUUID(), lane = 'recover', startedAt = new Date().toISOString();
+  // The replacement's startup flush only attempts one stream. Keep the recovered fixture first.
+  const id = '00000000-0000-4000-8000-000000000001', lane = 'recover', startedAt = new Date().toISOString();
   const sourceId = id.replaceAll('-', '').slice(0, 24);
   const records = path.join(controlRoot(), 'runs'), lanes = path.join(controlRoot(), 'lanes');
   fs.mkdirSync(records, { recursive: true }); fs.mkdirSync(lanes, { recursive: true });
@@ -205,7 +219,15 @@ test('pause checkpoints resume and stop without stopping neighboring lanes', asy
 test('MCP protocol exposes compact exact-target control, revision checks and self scope', async t => {
   const dir = fixture(t), a = await controller(t, dir, 'api'), b = await controller(t, dir, 'web');
   const desktop = await mcp(t);
-  assert.deepEqual((await desktop.call('tools/list')).tools.map(tool => tool.name).sort(), ['runner_control', 'runner_list', 'runner_start', 'runner_status']);
+  const tools = (await desktop.call('tools/list')).tools.sort((a, b) => a.name.localeCompare(b.name));
+  assert.deepEqual(tools.map(tool => tool.name), ['runner_control', 'runner_events', 'runner_list', 'runner_queue', 'runner_start', 'runner_status']);
+  const queueUri = tools.find(tool => tool.name === 'runner_queue')._meta.ui.resourceUri;
+  const app = (await desktop.call('resources/read', { uri: queueUri })).contents[0];
+  assert.equal(app.mimeType, 'text/html;profile=mcp-app');
+  assert.deepEqual(app._meta.ui.csp, {});
+  assert.match(app.text, /<progress id="progress"/);
+  assert.doesNotMatch(app.text, /\/\* QUEUE_APP \*\/|<script[^>]+src=/);
+  assert.equal((await desktop.tool('runner_queue', { run_id: a.status.run_id })).value.updated_at, null);
   const list = await desktop.tool('runner_list', { project: dir, limit: 1 });
   assert.equal(list.error, false); assert.equal(list.value.runs.length, 1); assert.equal(list.value.next_offset, 1);
   const status = await desktop.tool('runner_status', { run_id: a.status.run_id });
@@ -237,6 +259,12 @@ test('MCP detached start, boundary pause/resume and stop retain prepared task re
   });
   const paused = await waitFor(() => runStatus(id), s => s.state === 'paused', 'worker-requested boundary pause');
   assert.equal(paused.round, 1); assert.equal(paused.task, null);
+  const queue = await client.tool('runner_queue', { run_id: id, limit: 1 });
+  assert.deepEqual(queue.structured, queue.value);
+  assert.deepEqual(queue.value.progress, { completed: 1, total: 2 });
+  assert.equal(queue.value.next_offset, 1);
+  const nextTask = await client.tool('runner_queue', { run_id: id, offset: 1 });
+  assert.deepEqual(nextTask.value.tasks.map(task => [task.id, task.status]), [['002', 'pending']]);
   assert.equal(fs.existsSync(path.join(paused.run_dir, '002-002')), false);
   const first = JSON.parse(fs.readFileSync(path.join(paused.run_dir, '001-001', 'receipt.json')));
   assert.equal(first.status, 'completed');
@@ -248,6 +276,7 @@ test('MCP detached start, boundary pause/resume and stop retain prepared task re
   assert.equal((await nextClient.tool('runner_control', { run_id: id, action: 'resume' })).value.state, 'running');
   const finished = await waitFor(() => runStatus(id), s => s.state === 'exited', 'drained run');
   assert.equal(finished.reason, 'empty'); assert.equal(finished.round, 2);
+  assert.deepEqual((await nextClient.tool('runner_queue', { run_id: id })).value.progress, { completed: 2, total: 2 });
   const diagnostics = JSON.parse(fs.readFileSync(path.join(finished.run_dir, 'diagnostics.json')));
   assert.deepEqual(diagnostics.outcomes, { completed: 2 });
   assert.equal(diagnostics.totals.dispatches_with_tool_logs, 0);
@@ -280,6 +309,102 @@ test('MCP detached start, boundary pause/resume and stop retain prepared task re
   assert.equal(summary.rounds[0].status, 'blocked');
   assert.deepEqual(JSON.parse(fs.readFileSync(summary.diagnostics)).outcomes, { blocked: 1 });
   assert.match(fs.readFileSync(path.join(cancelRoot, 'tasks', '003-task.md'), 'utf8'), /status: blocked/);
+});
+
+test('blocker resource subscriptions and replay survive MCP reconnection', async t => {
+  const dir = fixture(t), run = await controller(t, dir, 'events'), other = await controller(t, dir, 'other');
+  const id = run.status.run_id, uri = eventUri(id);
+  const legacy = await mcp(t), modern = await mcp(t, {}, false, true);
+  await legacy.call('resources/subscribe', { uri });
+  modern.send('subscriptions/listen', { notifications: { resourceSubscriptions: [uri] } }, 90);
+  await waitFor(() => modern.notifications, notes => notes.some(note => note.method === 'notifications/subscriptions/acknowledged'));
+  const waiting = legacy.tool('runner_events', { run_id: id, wait_seconds: 4 });
+  saveBlocker(other.status.run_id, 1, 'other', 'worker_blocked');
+  saveBlocker(id, 1, '001', 'worker_blocked');
+  assert.equal((await waiting).value.events[0].task_id, '001');
+  for (const client of [legacy, modern]) {
+    const notes = await waitFor(() => client.notifications, values => values.some(note => note.params?.uri === uri));
+    assert.deepEqual(notes.filter(note => note.method === 'notifications/resources/updated').map(note => note.params.uri), [uri]);
+  }
+  await legacy.call('resources/unsubscribe', { uri });
+  saveBlocker(id, 2, '002', 'task_run_limit');
+  const reconnected = await mcp(t);
+  const { value: first } = await reconnected.tool('runner_events', { run_id: id, limit: 1 });
+  assert.equal(first.has_more, true);
+  const { value: second } = await reconnected.tool('runner_events', { run_id: id, after: first.next_after });
+  assert.deepEqual(second.events.map(event => [event.sequence, event.task_id]), [[2, '002']]);
+  const resource = await reconnected.call('resources/read', { uri });
+  assert.deepEqual(JSON.parse(resource.contents[0].text).events.map(event => event.sequence), [1, 2]);
+  assert.equal(legacy.notifications.filter(note => note.method === 'notifications/resources/updated').length, 1);
+});
+
+test('a committed worker blocker is visible after the run drains independent work', async t => {
+  const dir = fixture(t), root = project(dir, 'blocked workspace');
+  const client = await mcp(t);
+  const started = await client.tool('runner_start', { project: root, lane: 'blocker', notify: 'off', timeout: 30,
+    worker: [process.execPath, fake, 'blocked-first'] });
+  assert.equal(started.error, false, JSON.stringify(started.value));
+  const id = started.value.run_id;
+  cleanup(t, async () => {
+    if ((await runStatus(id)).state !== 'exited') {
+      await controlRun(id, 'stop');
+      await waitFor(() => runStatus(id), status => status.state === 'exited');
+    }
+  });
+  const event = (await client.tool('runner_events', { run_id: id, wait_seconds: 5 })).value.events[0];
+  assert.deepEqual([event.type, event.sequence, event.task_id, event.reason], ['task.blocked', 1, '001', 'worker_blocked']);
+  await waitFor(() => runStatus(id), status => status.state === 'exited');
+  const queue = (await client.tool('runner_queue', { run_id: id })).value;
+  assert.deepEqual(queue.progress, { completed: 1, total: 2 });
+  assert.deepEqual(queue.tasks.map(task => task.status), ['blocked', 'completed']);
+  assert.equal((await client.tool('runner_events', { run_id: id, after: 1, wait_seconds: 5 })).value.closed, true);
+});
+
+test('a terminal storage receipt fills a missing blocker journal entry', async t => {
+  const dir = fixture(t), run = await controller(t, dir, 'recover-event');
+  const id = run.status.run_id, occurred_at = new Date().toISOString();
+  saveBlocker(id, 1, '001', 'worker_blocked');
+  fs.mkdirSync(run.status.run_dir);
+  fs.writeFileSync(path.join(run.status.run_dir, 'summary.json'), JSON.stringify({ blocker_event_pending: true,
+    blocked_tasks: [{ task_id: '001', reason: 'worker_blocked', occurred_at }, { task_id: '002', reason: 'worker_blocked', occurred_at }] }));
+  run.update({ state: 'exited', reason: 'storage_error' });
+  const client = await mcp(t);
+  const { value } = await client.tool('runner_events', { run_id: id, limit: 1 });
+  assert.equal(value.has_more, true);
+  assert.equal(value.next_after, 1);
+  const second = (await client.tool('runner_events', { run_id: id, after: value.next_after })).value;
+  assert.deepEqual(second.events.map(event => [event.sequence, event.task_id]), [[2, '002']]);
+  assert.equal(second.closed, true);
+});
+
+test('a detached blocker wake resumes the requested session once and remembers its cursor', async t => {
+  const dir = fixture(t), run = await controller(t, dir, 'wake'), thread = randomUUID(), id = run.status.run_id;
+  const invocation = path.join(dir, 'codex-invocation.json');
+  const fakeCodex = path.join(dir, 'codex');
+  fs.writeFileSync(fakeCodex, `#!${process.execPath}\nconst fs = require('node:fs');\n` +
+    `fs.writeFileSync(${JSON.stringify(invocation)}, JSON.stringify({ args: process.argv.slice(2), prompt: fs.readFileSync(0, 'utf8') }));\n`, { mode: 0o700 });
+  const execute = promisify(execFile);
+  const wake = (...flags) => execute(process.execPath, [cli, 'events', 'wake', id, '--codex-thread', thread, ...flags], {
+    cwd: dir, env: { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}` }, timeout: 10000,
+  });
+  const { stdout } = await wake('--detach');
+  const armed = JSON.parse(stdout);
+  assert.equal(armed.thread_id, thread);
+  cleanup(t, () => { if (run.status.state !== 'exited') run.update({ state: 'exited' }); });
+  await assert.rejects(wake(), /already owns this Codex thread/);
+  saveBlocker(id, 1, 'untrusted task text', 'worker_blocked');
+  const cursor = path.join(controlRoot(), 'wakes', `${id}.${thread}.json`);
+  await waitFor(() => fs.existsSync(cursor), Boolean);
+  const resumed = JSON.parse(fs.readFileSync(invocation, 'utf8'));
+  assert.deepEqual(resumed.args, ['--ask-for-approval', 'never', '--sandbox', 'read-only', 'exec', 'resume', '--json', thread, '-']);
+  assert.match(resumed.prompt, new RegExp(id));
+  assert.doesNotMatch(resumed.prompt, /untrusted task text/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(cursor, 'utf8')), { after: 1 });
+  await waitFor(() => fs.existsSync(path.join(controlRoot(), 'wakes', `${thread}.lock`)), exists => !exists);
+  run.update({ state: 'exited' });
+  fs.rmSync(invocation);
+  await assert.rejects(wake(), error => error.code === 2);
+  assert.equal(fs.existsSync(invocation), false);
 });
 
 test('lane CLI validation and monitor pause projection preserve clear state', () => {

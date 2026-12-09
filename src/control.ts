@@ -5,8 +5,11 @@ import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { lock } from 'proper-lockfile';
-import { atomicJson, privateDir, registryRoot } from './monitor-state.js';
+import { atomicJson, privateDir, sanitize } from './monitor-state.js';
 import { queueRecoveredMonitor } from './monitor.js';
+import { controlRoot, latestEventSequence, readEvents, readQueue, validRunId as validId, type BlockerEvent } from './run-observations.js';
+
+export { controlRoot } from './run-observations.js';
 
 export type ControlAction = 'pause' | 'resume' | 'stop';
 export interface RunStatus {
@@ -15,9 +18,7 @@ export interface RunStatus {
   task: string | null; round: number; reason?: string; exit_code?: number; ended_at?: string;
 }
 interface RunRecord extends RunStatus { endpoint?: string; token?: string; }
-export const controlRoot = () => process.env.TASKMD_RUNNER_CONTROL_DIR || path.join(registryRoot(), 'control');
 const records = () => path.join(controlRoot(), 'runs');
-const validId = (id: string) => /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(id);
 export function laneName(lane = 'main') {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/.test(lane)) throw new Error('Lane must be 1–64 letters, numbers, dots, underscores or hyphens');
   return lane;
@@ -98,6 +99,38 @@ export async function controlRun(id: string, action: ControlAction) {
   const record = readRecord(id);
   if (record.state === 'exited') throw new Error('Run has exited; start a new run');
   return requestRun(record, action);
+}
+export async function runQueue(id: string, offset: number, limit: number) {
+  const { state, lane, task, round, reason } = await runStatus(id);
+  const snapshot = readQueue(id);
+  const tasks = snapshot?.tasks ?? [];
+  const page = tasks.slice(offset, offset + limit).map(entry => ({ ...entry, active: entry.id === task }));
+  const total = tasks.filter(entry => entry.status !== 'cancelled').length;
+  const completed = tasks.filter(entry => entry.status === 'completed').length;
+  return { run_id: id, state, lane, active_task: task, round, reason, updated_at: snapshot?.updated_at ?? null,
+    progress: { completed, total }, tasks: page, offset, next_offset: offset + limit < tasks.length ? offset + limit : null };
+}
+export function runEvents(id: string, after: number | 'recent', limit: number) {
+  const record = reconcileRecord(readRecord(id));
+  let recovered: { task_id: string; reason: string; occurred_at: string }[] = [];
+  if (record.reason === 'storage_error') {
+    try {
+      const summary = JSON.parse(fs.readFileSync(path.join(record.run_dir, 'summary.json'), 'utf8'));
+      if (summary.blocker_event_pending) recovered = summary.blocked_tasks;
+    } catch { /* The original storage failure can also prevent the summary write. */ }
+  }
+  const start = after === 'recent' ? Math.max(0, Math.max(latestEventSequence(id), recovered.length) - limit) : after;
+  const page = readEvents(id, start, limit);
+  // A committed blocker can outlive a failed journal write. Recover by the original sequence from the terminal receipt.
+  if (!page.has_more && page.events.length < limit) {
+    for (const entry of recovered.slice(page.next_after, page.next_after + limit - page.events.length)) {
+      const event: BlockerEvent = { type: 'task.blocked', sequence: ++page.next_after, run_id: id,
+        task_id: sanitize(entry.task_id).slice(0, 256), reason: sanitize(entry.reason).slice(0, 100), occurred_at: entry.occurred_at };
+      page.events.push(event);
+    }
+  }
+  page.has_more ||= page.next_after < recovered.length;
+  return { run_id: id, ...page, closed: record.state === 'exited' };
 }
 export async function listRuns(project?: string, offset = 0, limit = 20, includeExited = false) {
   const root = project ? fs.realpathSync(path.resolve(project)) : undefined;
