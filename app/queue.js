@@ -1,6 +1,6 @@
 import { App, applyDocumentTheme, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps';
 
-const app = new App({ name: 'Taskmd Runner Queue', version: '1.0.0' });
+const app = new App({ name: 'Taskmd Runner Queue', version: '1.0.1' });
 const el = id => document.getElementById(id);
 const text = (id, value) => { if (el(id).textContent !== value) el(id).textContent = value; };
 const readable = value => String(value).replaceAll(/[-_]/g, ' ');
@@ -50,9 +50,10 @@ function show(queue) {
 
 function unpack(result) {
   const value = result.structuredContent ?? JSON.parse(result.content?.find(block => block.type === 'text')?.text ?? '{}');
-  if (result.isError || !value.progress || !Array.isArray(value.tasks)) throw new Error(value.error || 'Queue data unavailable');
+  if (result.isError || typeof value?.run_id !== 'string') throw new Error('Queue data unavailable');
   return value;
 }
+const isQueue = value => Boolean(value.progress) && Array.isArray(value.tasks);
 
 function schedule(offset) {
   clearTimeout(timer);
@@ -65,6 +66,7 @@ async function refresh(offset = page?.offset ?? 0) {
   const request = ++requestVersion;
   try {
     const queue = unpack(await app.callServerTool({ name: 'runner_queue', arguments: { run_id: runId, offset, limit: pageSize } }));
+    if (!isQueue(queue)) throw new Error('Queue snapshot unavailable');
     if (stopped || request !== requestVersion) return;
     retry = 2000;
     show(queue);
@@ -90,10 +92,15 @@ function theme(context) {
 app.onhostcontextchanged = theme;
 app.ontoolresult = result => {
   try {
-    const queue = unpack(result);
-    runId = queue.run_id;
-    show(queue);
-    schedule(queue.offset);
+    const value = unpack(result);
+    runId = value.run_id;
+    if (isQueue(value)) {
+      show(value);
+      schedule(value.offset);
+    } else {
+      text('state', `${value.lane} · ${readable(value.state)}`);
+      void refresh(0);
+    }
   } catch { text('status', 'Queue unavailable. Reopen the runner queue to retry.'); }
 };
 app.onteardown = async () => { stopped = true; clearTimeout(timer); return {}; };

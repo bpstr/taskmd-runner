@@ -265,7 +265,7 @@ args = ["mcp"]
 | Tool | Purpose |
 | --- | --- |
 | `runner_list` | Discover active local runs across workspaces; filter by project, paginate, or set `include_exited` for history |
-| `runner_start` | Start a detached runner with an absolute project path, lane and typed CLI options |
+| `runner_start` | Start a detached runner and open its live queue, with an absolute project path, lane and typed CLI options |
 | `runner_status` | Read compact status by exact `run_id`; pass `since_revision` for a small unchanged response |
 | `runner_queue` | Open the live queue with task status, active task, and completion progress. Accepts `offset` and `limit`. |
 | `runner_events` | Replay or wait for blocker events. Pass `next_after` from each result as the next `after` cursor. |
@@ -318,11 +318,12 @@ has access to the user's files and processes.
 
 ### Live queue and progress
 
-Call `runner_queue` with the run ID from `runner_start` or `runner_list`. An
-MCP Apps-capable host opens the queue inline. The app refreshes the visible
-page while the run is active, shows the running task even when it is on another
-page, and keeps the final snapshot available after exit. Other hosts can use
-the same tool's JSON response.
+Ask Codex to start the Taskmd Runner in your workspace. The `runner_start`
+tool opens the live queue inline in an MCP Apps-capable host. To reopen the
+queue for an existing run, call `runner_queue` with its run ID. The app
+refreshes the visible page while the run is active, shows the running task
+even when it is on another page, and keeps the final snapshot available after
+exit. Hosts can also use the tool's JSON response.
 
 Progress counts completed tasks out of the tasks observed in the run's local,
 filtered scope, excluding cancelled tasks. Tasks that move out of a status

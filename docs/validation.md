@@ -1117,3 +1117,21 @@ its three-run default. The 12 selected runner cases passed after correction.
 All 10 control fixtures passed in five seconds after fixing replay pagination
 and making the single-stream startup replay fixture's order deterministic.
 The browser and package checks use temporary profiles and installations.
+
+## Runner 1.0.1 automatic queue on start
+
+Build the package and select the MCP discovery, detached start and blocker
+read cases in `tests/control.test.mjs`. Check that `runner_start` advertises
+the inline app and returns the same start data in text and structured form.
+In a sandboxed browser fixture, initialize the bundled app from that result
+and verify that it requests the exact run's queue and updates its progress.
+Reuse the 1.0.0 runner, event replay, wake and existing queue coverage.
+Expected wall time is under one minute. Use prepared workers only.
+
+The build and three selected MCP fixtures passed. A sandboxed Chrome host
+fixture delivered a prepared start result. The app queried the exact run ID,
+showed the active task and advanced from zero to two completed tasks. The tool
+uses the standard UI resource descriptor with OpenAI's inline display hint.
+Codex model routing was outside the prepared fixture.
+[MCP Apps overview](https://apps.extensions.modelcontextprotocol.io/api/documents/overview.html) ·
+[OpenAI MCP extensions](https://github.com/openai/mcp-extensions/blob/main/docs/spec.md)

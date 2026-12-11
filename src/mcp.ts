@@ -10,12 +10,16 @@ import { privateDir } from './monitor-state.js';
 import { eventRunId, eventsRoot, eventUri, validRunId } from './run-observations.js';
 
 const result = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value) }] });
-const guarded = async (work: () => Promise<unknown>) => {
-  try { return result(await work()); }
+const guarded = async (work: () => Promise<object>, includeStructured = false) => {
+  try {
+    const value = await work();
+    return { ...result(value), ...(includeStructured ? { structuredContent: { ...value } } : {}) };
+  }
   catch (error) { return { ...result({ error: error instanceof Error ? error.message : String(error) }), isError: true }; }
 };
 const annotations = (readOnly: boolean) => ({ readOnlyHint: readOnly, destructiveHint: !readOnly, openWorldHint: false });
-const queueUri = 'ui://taskmd-runner/queue-v1.html';
+const queueUri = 'ui://taskmd-runner/queue-v2.html';
+const queueAppMeta = { ui: { resourceUri: queueUri }, 'openai/ui': { preferredDisplayMode: 'inline' } };
 const appMime = 'text/html;profile=mcp-app';
 const queuePage = z.object({ run_id: z.string().uuid(), offset: z.number().int().nonnegative().default(0),
   limit: z.number().int().min(1).max(50).default(20) }).strict();
@@ -27,13 +31,8 @@ function registerObservations(server: McpServer) {
   }] }));
   server.registerTool('runner_queue', {
     description: 'Open the live queue and completion progress for an exact run ID. Also returns a paginated queue as data.',
-    inputSchema: queuePage, annotations: annotations(true), _meta: { ui: { resourceUri: queueUri } },
-  }, async input => {
-    try {
-      const queue = await runQueue(input.run_id, input.offset, input.limit);
-      return { ...result(queue), structuredContent: queue };
-    } catch (error) { return { ...result({ error: error instanceof Error ? error.message : String(error) }), isError: true }; }
-  });
+    inputSchema: queuePage, annotations: annotations(true), _meta: queueAppMeta,
+  }, input => guarded(() => runQueue(input.run_id, input.offset, input.limit), true));
   server.registerTool('runner_events', {
     description: 'Replay durable blocker events for an exact run ID. Continue with next_after. Optionally wait for a new event or run exit.',
     inputSchema: z.object({ run_id: z.string().uuid(), after: z.number().int().nonnegative().default(0),
@@ -145,8 +144,8 @@ export function createRunnerMcp(self = false) {
         limit: z.number().int().min(1).max(50).default(20), include_exited: z.boolean().default(false) }).strict(), annotations: annotations(true),
     }, input => guarded(() => listRuns(input.project, input.offset, input.limit, input.include_exited)));
     server.registerTool('runner_start', {
-      description: 'Start a detached runner in a workspace and named lane. Disjoint task_prefixes allow concurrent lanes; overlapping scopes remain locked. Starts real coding workers; use only when authorized.',
-      inputSchema: startSchema, annotations: annotations(false),
+      description: 'Use this tool when asked to start the Taskmd Runner. Starts real coding workers in a detached workspace lane and opens its live queue and progress app. Use only when authorized. Concurrent lanes require disjoint task_prefixes.',
+      inputSchema: startSchema, annotations: annotations(false), _meta: queueAppMeta,
     }, input => guarded(async () => {
       const args: string[] = [];
       const values = ['client', 'rounds', 'timeout', 'max_task_runs', 'block_after_runs', 'model', 'effort',
@@ -159,7 +158,7 @@ export function createRunnerMcp(self = false) {
       if (input.diagnose) args.push('--diagnose');
       if (input.worker) args.push('--worker', ...input.worker);
       return launchRun(input.project, input.lane, args);
-    }));
+    }, true));
   }
   return server;
 }

@@ -222,6 +222,9 @@ test('MCP protocol exposes compact exact-target control, revision checks and sel
   const tools = (await desktop.call('tools/list')).tools.sort((a, b) => a.name.localeCompare(b.name));
   assert.deepEqual(tools.map(tool => tool.name), ['runner_control', 'runner_events', 'runner_list', 'runner_queue', 'runner_start', 'runner_status']);
   const queueUri = tools.find(tool => tool.name === 'runner_queue')._meta.ui.resourceUri;
+  const startMeta = tools.find(tool => tool.name === 'runner_start')._meta;
+  assert.equal(startMeta.ui.resourceUri, queueUri);
+  assert.equal(startMeta['openai/ui'].preferredDisplayMode, 'inline');
   const app = (await desktop.call('resources/read', { uri: queueUri })).contents[0];
   assert.equal(app.mimeType, 'text/html;profile=mcp-app');
   assert.deepEqual(app._meta.ui.csp, {});
@@ -251,6 +254,7 @@ test('MCP detached start, boundary pause/resume and stop retain prepared task re
   const started = await client.tool('runner_start', { project: root, lane: 'prepared', notify: 'off', timeout: 30, diagnose: true,
     worker: [process.execPath, path.join(ROOT, 'tests/control-worker.mjs')] });
   assert.equal(started.error, false, JSON.stringify(started.value));
+  assert.deepEqual(started.structured, started.value);
   const id = started.value.run_id;
   cleanup(t, async () => {
     const status = await runStatus(id); if (!['exited', 'unreachable'].includes(status.state)) {

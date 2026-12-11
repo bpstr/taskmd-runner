@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.1
+
+- Open the live queue inline when Codex starts a run through `runner_start`.
+
 ## 1.0.0
 
 - Open a live MCP App for a run's queue, active task, and completion progress.
