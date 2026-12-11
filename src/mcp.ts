@@ -18,8 +18,9 @@ const guarded = async (work: () => Promise<object>, includeStructured = false) =
   catch (error) { return { ...result({ error: error instanceof Error ? error.message : String(error) }), isError: true }; }
 };
 const annotations = (readOnly: boolean) => ({ readOnlyHint: readOnly, destructiveHint: !readOnly, openWorldHint: false });
-const queueUri = 'ui://taskmd-runner/queue-v2.html';
-const queueAppMeta = { ui: { resourceUri: queueUri }, 'openai/ui': { preferredDisplayMode: 'inline' } };
+const queueUri = 'ui://taskmd-runner/queue-v3.html';
+const queueDisplay = { availableDisplayModes: ['inline', 'fullscreen'], preferredDisplayMode: 'fullscreen' };
+const queueAppMeta = { ui: { resourceUri: queueUri }, 'openai/ui': queueDisplay };
 const appMime = 'text/html;profile=mcp-app';
 const queuePage = z.object({ run_id: z.string().uuid(), offset: z.number().int().nonnegative().default(0),
   limit: z.number().int().min(1).max(50).default(20) }).strict();
@@ -27,7 +28,7 @@ const queuePage = z.object({ run_id: z.string().uuid(), offset: z.number().int()
 function registerObservations(server: McpServer) {
   server.registerResource('Runner queue', queueUri, { mimeType: appMime }, uri => ({ contents: [{
     uri: uri.href, mimeType: appMime, text: fs.readFileSync(new URL('./queue-app.html', import.meta.url), 'utf8'),
-    _meta: { ui: { csp: {}, prefersBorder: true } },
+    _meta: { ui: { csp: {}, prefersBorder: true }, 'openai/ui': queueDisplay },
   }] }));
   server.registerTool('runner_queue', {
     description: 'Open the live queue and completion progress for an exact run ID. Also returns a paginated queue as data.',

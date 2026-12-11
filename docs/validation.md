@@ -1135,3 +1135,19 @@ uses the standard UI resource descriptor with OpenAI's inline display hint.
 Codex model routing was outside the prepared fixture.
 [MCP Apps overview](https://apps.extensions.modelcontextprotocol.io/api/documents/overview.html) ·
 [OpenAI MCP extensions](https://github.com/openai/mcp-extensions/blob/main/docs/spec.md)
+
+## Runner 1.0.2 queue layout and side-panel preference
+
+Build the package and select the MCP discovery and detached-start fixtures to
+verify the preferred display mode and exact-run queue data. Preview the bundled
+app in a sandboxed Chrome host at a narrow panel width, using prepared queue
+states to check the progress fill, percentage, and space below pagination.
+Reuse the controller, polling, and blocker replay evidence from 1.0.1 and
+1.0.0. Expected wall time is under one minute. No model turn is needed.
+
+Both selected MCP fixtures passed. The bundled view in a sandboxed Chrome host
+updated from zero to three of eight tasks, with a visible fill and 24 pixels
+below the pagination buttons at 320 pixels in light mode and 420 pixels in
+dark mode. The MCP catalog and resource both requested fullscreen, the mode
+Codex uses for the expanded panel. The native panel transition was outside the
+fixture. [OpenAI MCP display guidance](https://github.com/openai/mcp-extensions/blob/main/docs/patterns.md)

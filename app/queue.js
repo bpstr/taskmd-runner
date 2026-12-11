@@ -1,6 +1,6 @@
 import { App, applyDocumentTheme, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps';
 
-const app = new App({ name: 'Taskmd Runner Queue', version: '1.0.1' });
+const app = new App({ name: 'Taskmd Runner Queue', version: '1.0.2' });
 const el = id => document.getElementById(id);
 const text = (id, value) => { if (el(id).textContent !== value) el(id).textContent = value; };
 const readable = value => String(value).replaceAll(/[-_]/g, ' ');
@@ -19,6 +19,7 @@ function show(queue) {
     queue.state === 'exited' && queue.reason ? `Run ended · ${readable(queue.reason)}` : '');
   const { completed, total } = queue.progress;
   text('progress-label', `${completed} of ${total} tasks completed`);
+  text('percentage', total ? `${Math.floor(completed / total * 100)}%` : '');
   el('progress').max = total || 1;
   el('progress').value = completed;
   text('active', queue.active_task ? `Current task ${queue.active_task} · round ${queue.round}` : '');

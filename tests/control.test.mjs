@@ -224,10 +224,11 @@ test('MCP protocol exposes compact exact-target control, revision checks and sel
   const queueUri = tools.find(tool => tool.name === 'runner_queue')._meta.ui.resourceUri;
   const startMeta = tools.find(tool => tool.name === 'runner_start')._meta;
   assert.equal(startMeta.ui.resourceUri, queueUri);
-  assert.equal(startMeta['openai/ui'].preferredDisplayMode, 'inline');
+  assert.equal(startMeta['openai/ui'].preferredDisplayMode, 'fullscreen');
   const app = (await desktop.call('resources/read', { uri: queueUri })).contents[0];
   assert.equal(app.mimeType, 'text/html;profile=mcp-app');
   assert.deepEqual(app._meta.ui.csp, {});
+  assert.deepEqual(app._meta['openai/ui'], startMeta['openai/ui']);
   assert.match(app.text, /<progress id="progress"/);
   assert.doesNotMatch(app.text, /\/\* QUEUE_APP \*\/|<script[^>]+src=/);
   assert.equal((await desktop.tool('runner_queue', { run_id: a.status.run_id })).value.updated_at, null);

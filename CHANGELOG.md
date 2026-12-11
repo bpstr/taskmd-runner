@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.2
+
+- Prefer the Codex side panel and improve the queue progress bar and pagination spacing.
+
 ## 1.0.1
 
 - Open the live queue inline when Codex starts a run through `runner_start`.

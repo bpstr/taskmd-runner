@@ -319,7 +319,8 @@ has access to the user's files and processes.
 ### Live queue and progress
 
 Ask Codex to start the Taskmd Runner in your workspace. The `runner_start`
-tool opens the live queue inline in an MCP Apps-capable host. To reopen the
+tool requests the expanded Codex side panel for the live queue. MCP Apps hosts
+that only support inline display can show the same queue. To reopen the
 queue for an existing run, call `runner_queue` with its run ID. The app
 refreshes the visible page while the run is active, shows the running task
 even when it is on another page, and keeps the final snapshot available after
