@@ -326,6 +326,12 @@ refreshes the visible page while the run is active, shows the running task
 even when it is on another page, and keeps the final snapshot available after
 exit. Hosts can also use the tool's JSON response.
 
+**Needs attention** counts blocked tasks and tasks awaiting review across the
+whole queue. Select **Attention only** to show those tasks and their next steps.
+Hosts that support Codex composer drafts also show **Draft review**, which
+prepares a message for the selected task. Send it when you are ready. The MCP
+tool accepts `view: "attention"` for the same filtered list.
+
 Progress counts completed tasks out of the tasks observed in the run's local,
 filtered scope, excluding cancelled tasks. Tasks that move out of a status
 filter stay in the observed queue, keeping the denominator stable as they

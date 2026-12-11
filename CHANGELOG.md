@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.3
+
+- Highlight blocked tasks and pending reviews across the queue. Filter to
+  attention items, see next steps, and draft a review request in Codex.
+
 ## 1.0.2
 
 - Prefer the Codex side panel and improve the queue progress bar and pagination spacing.

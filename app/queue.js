@@ -1,11 +1,81 @@
 import { App, applyDocumentTheme, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps';
 
-const app = new App({ name: 'Taskmd Runner Queue', version: '1.0.2' });
+const app = new App({ name: 'Taskmd Runner Queue', version: '1.0.3' });
 const el = id => document.getElementById(id);
 const text = (id, value) => { if (el(id).textContent !== value) el(id).textContent = value; };
 const readable = value => String(value).replaceAll(/[-_]/g, ' ');
 const pageSize = 20;
 let runId, page, timer, requestVersion = 0, stopped = false, retry = 2000, lastRows;
+
+const attentionLabels = { blocked: 'Blocked', 'in-review': 'Awaiting review' };
+const blockerDetails = {
+  task_run_limit: 'The task reached its run limit. Review the checkpoint before retrying or splitting the task.',
+  invalid_response: 'The worker response failed validation. Review the saved task and worker receipt.',
+  worker_error: 'The worker failed. Review the saved receipt to decide whether to retry.',
+};
+const runDetails = {
+  no_ready_tasks: 'Run ended. Remaining tasks may need review, unblocking, or completed dependencies.',
+  storage_error: 'Run stopped after a storage error. Check the saved receipts before restarting.',
+  git_sync_error: 'Run stopped during Git synchronization. Review the saved handoff before restarting.',
+  reconciliation_error: 'Run stopped while reconciling task state. Check the task and saved receipt before restarting.',
+  controller_lost: 'The runner controller exited unexpectedly. Check the saved queue and receipts.',
+  lock_lost: 'Run stopped after losing its lock. Check the current lane owner before restarting.',
+};
+
+async function draftReview(task, button) {
+  button.disabled = true;
+  text('draft-status', 'Preparing review draft…');
+  try {
+    const result = await app.sendMessage({ role: 'user', content: [{ type: 'text',
+      text: `Review the Taskmd Runner attention item for task ${JSON.stringify(task.id)} in run ${runId}. ` +
+        'Use the saved task and runner evidence to explain what needs a decision and what can proceed. Ask before changing the task or run.' }],
+    _meta: { 'openai/message': { target: 'active', send: false } } });
+    if (result.isError) throw new Error('Review draft declined');
+    text('draft-status', 'Review draft added to the chat composer.');
+  } catch { text('draft-status', 'Could not open a review draft. Try again or ask Codex to review the task ID.'); }
+  finally { button.disabled = false; }
+}
+
+function renderTask(task) {
+  const item = document.createElement('li');
+  const row = document.createElement('div');
+  row.className = 'task-row';
+  const title = document.createElement('span');
+  title.textContent = task.title;
+  if (task.title !== task.id) {
+    const id = document.createElement('small');
+    id.textContent = task.id;
+    title.append(id);
+  }
+  const status = document.createElement('span');
+  status.className = 'task-state';
+  const attention = Object.hasOwn(attentionLabels, task.status);
+  status.textContent = attention ? attentionLabels[task.status] : task.active ? 'Running' : readable(task.status);
+  item.toggleAttribute('data-active', task.active);
+  row.append(title, status);
+  item.append(row);
+  if (attention) {
+    item.dataset.attention = task.status;
+    const detail = document.createElement('p');
+    detail.className = 'task-detail';
+    const reason = task.blocker?.reason;
+    let blockerDetail = 'Review the task and its last worker handoff to identify what needs unblocking.';
+    if (task.blocker?.next_step) blockerDetail = `Worker handoff · ${task.blocker.next_step}`;
+    else if (Object.hasOwn(blockerDetails, reason)) blockerDetail = blockerDetails[reason];
+    detail.textContent = task.status === 'blocked' ? blockerDetail : 'Review the task handoff and any linked pull request.';
+    item.append(detail);
+    if (app.getHostCapabilities()?.experimental?.['openai/message']) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = 'Draft review';
+      button.setAttribute('aria-label', `Draft review for task ${task.id}`);
+      button.dataset.reviewTask = task.id;
+      button.addEventListener('click', () => void draftReview(task, button));
+      item.append(button);
+    }
+  }
+  return item;
+}
 
 function show(queue) {
   page = queue;
@@ -15,32 +85,28 @@ function show(queue) {
     return;
   }
   el('queue').hidden = false;
+  const endReason = Object.hasOwn(runDetails, queue.reason) ? runDetails[queue.reason] : `Run ended · ${readable(queue.reason)}`;
   text('status', queue.state === 'unreachable' ? 'Runner unavailable. Showing the saved queue.' :
-    queue.state === 'exited' && queue.reason ? `Run ended · ${readable(queue.reason)}` : '');
+    queue.state === 'exited' && queue.reason ? endReason : '');
   const { completed, total } = queue.progress;
   text('progress-label', `${completed} of ${total} tasks completed`);
   text('percentage', total ? `${Math.floor(completed / total * 100)}%` : '');
   el('progress').max = total || 1;
   el('progress').value = completed;
   text('active', queue.active_task ? `Current task ${queue.active_task} · round ${queue.round}` : '');
+  const { blocked, in_review: review } = queue.attention ?? { blocked: 0, in_review: 0 };
+  const attentionOnly = queue.view === 'attention';
+  el('attention').hidden = !blocked && !review && !attentionOnly;
+  el('attention-toggle').setAttribute('aria-pressed', String(attentionOnly));
+  text('attention-status', [blocked && `${blocked} blocked`, review && `${review} awaiting review`].filter(Boolean).join(' · ') || 'No tasks need attention.');
   const rows = JSON.stringify(queue.tasks);
   if (rows !== lastRows) {
-    const items = queue.tasks.map(task => {
-      const item = document.createElement('li');
-      const title = document.createElement('span');
-      title.textContent = task.title;
-      if (task.title !== task.id) {
-        const id = document.createElement('small');
-        id.textContent = task.id;
-        title.append(id);
-      }
-      const status = document.createElement('span');
-      status.textContent = task.active ? 'Running' : readable(task.status);
-      item.toggleAttribute('data-active', task.active);
-      item.append(title, status);
-      return item;
-    });
-    el('tasks').replaceChildren(...items);
+    const focusedTask = document.activeElement?.dataset?.reviewTask;
+    el('tasks').replaceChildren(...queue.tasks.map(renderTask));
+    if (focusedTask) {
+      const button = [...el('tasks').querySelectorAll('button')].find(item => item.dataset.reviewTask === focusedTask);
+      (button ?? el('attention-toggle')).focus();
+    }
     lastRows = rows;
   }
   el('navigation').hidden = queue.offset === 0 && queue.next_offset === null;
@@ -56,34 +122,39 @@ function unpack(result) {
 }
 const isQueue = value => Boolean(value.progress) && Array.isArray(value.tasks);
 
-function schedule(offset) {
+function schedule(offset, view) {
   clearTimeout(timer);
-  if (!stopped && !document.hidden && page?.state !== 'exited' && runId) timer = setTimeout(() => refresh(offset), retry);
+  if (!stopped && !document.hidden && page?.state !== 'exited' && runId) timer = setTimeout(() => refresh(offset, view), retry);
 }
 
-async function refresh(offset = page?.offset ?? 0) {
+async function refresh(offset = page?.offset ?? 0, view = page?.view ?? 'all') {
   clearTimeout(timer);
   if (stopped || !runId) return;
   const request = ++requestVersion;
   try {
-    const queue = unpack(await app.callServerTool({ name: 'runner_queue', arguments: { run_id: runId, offset, limit: pageSize } }));
+    const queue = unpack(await app.callServerTool({ name: 'runner_queue', arguments: { run_id: runId, offset, limit: pageSize, view } }));
     if (!isQueue(queue)) throw new Error('Queue snapshot unavailable');
     if (stopped || request !== requestVersion) return;
     retry = 2000;
+    if (view === 'attention' && offset && !queue.tasks.length) {
+      const count = (queue.attention?.blocked ?? 0) + (queue.attention?.in_review ?? 0);
+      return refresh(Math.max(0, Math.floor((count - 1) / pageSize) * pageSize), view);
+    }
     show(queue);
   } catch {
     if (stopped || request !== requestVersion) return;
     retry = Math.min(15000, retry * 2);
     text('status', page?.state === 'exited' ? 'Page unavailable. Try again.' : 'Queue refresh failed. Retrying…');
   }
-  schedule(offset);
+  schedule(offset, view);
 }
 
+el('attention-toggle').addEventListener('click', () => refresh(0, page.view === 'attention' ? 'all' : 'attention'));
 el('previous').addEventListener('click', () => refresh(Math.max(0, page.offset - pageSize)));
 el('next').addEventListener('click', () => { if (page.next_offset !== null) void refresh(page.next_offset); });
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) clearTimeout(timer);
-  else if (page?.state !== 'exited') schedule(page?.offset ?? 0);
+  else if (page?.state !== 'exited') schedule(page?.offset ?? 0, page?.view ?? 'all');
 });
 
 function theme(context) {
@@ -97,7 +168,7 @@ app.ontoolresult = result => {
     runId = value.run_id;
     if (isQueue(value)) {
       show(value);
-      schedule(value.offset);
+      schedule(value.offset, value.view);
     } else {
       text('state', `${value.lane} · ${readable(value.state)}`);
       void refresh(0);

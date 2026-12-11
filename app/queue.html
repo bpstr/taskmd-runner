@@ -7,9 +7,10 @@
   :root { color-scheme: light dark; }
   body { margin: 0; color: var(--color-text-primary, CanvasText); background: var(--color-background-primary, Canvas); font: 0.875rem/1.45 var(--font-sans, system-ui), sans-serif; }
   main { box-sizing: border-box; max-width: 56rem; margin-inline: auto; padding: 1rem 1rem max(1.5rem, env(safe-area-inset-bottom)); }
-  header, li, nav { display: flex; align-items: baseline; justify-content: space-between; gap: 0.6rem 1rem; }
+  header, .task-row, nav { display: flex; align-items: baseline; justify-content: space-between; gap: 0.6rem 1rem; }
   header, nav { flex-wrap: wrap; }
   h1 { margin: 0; font-size: 1.15rem; }
+  h2 { margin: 0; font-size: 0.95rem; }
   p { margin: 0.5rem 0; overflow-wrap: anywhere; }
   #state, #pages { color: var(--color-text-secondary, CanvasText); }
   .progress-summary { display: flex; justify-content: space-between; gap: 0.5rem; margin-block: 0.85rem 0.35rem; }
@@ -20,17 +21,22 @@
   progress::-webkit-progress-value { border-radius: inherit; background: var(--fill); }
   progress::-moz-progress-bar { border-radius: inherit; background: var(--fill); }
   @media (forced-colors: active) { progress { appearance: auto; } }
-  ol { margin: 0.9rem 0; padding: 0; }
+  #attention { margin-block: 0.85rem; padding: 0.75rem; border: 1px solid var(--color-border-warning, var(--color-border-primary, GrayText)); border-radius: 0.5rem; }
+  #attention-toggle[aria-pressed="true"] { background: var(--color-background-secondary, color-mix(in srgb, currentColor 12%, transparent)); }
+  ol { margin: 0.9rem 0; padding: 0; list-style: none; }
   li { border-top: 1px solid var(--color-border-secondary, GrayText); padding: 0.55rem 0; }
-  li > span:first-child { overflow-wrap: anywhere; }
-  li > span:last-child { flex: 0 0 auto; }
-  li[data-active] { font-weight: 650; }
+  .task-row > span:first-child { overflow-wrap: anywhere; }
+  .task-state { flex: 0 0 auto; }
+  li[data-active] .task-row, li[data-attention] .task-state { font-weight: 650; }
+  li[data-attention="blocked"] .task-state { color: var(--color-text-warning, CanvasText); }
+  .task-detail { color: var(--color-text-secondary, CanvasText); }
   small { display: block; color: var(--color-text-secondary, CanvasText); }
   nav { align-items: center; padding-block-start: 0.35rem; }
   button { font: inherit; color: inherit; background: transparent; padding: 0.4rem 0.75rem; border: 1px solid var(--color-border-primary, GrayText); border-radius: 0.35rem; }
   button:disabled { opacity: 0.5; }
   button:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
   [hidden] { display: none; }
+  p:empty { display: none; }
 </style>
 <main>
   <header><h1>Runner queue</h1><span id="state"></span></header>
@@ -42,6 +48,14 @@
     </div>
     <progress id="progress" max="1" value="0"></progress>
     <p id="active" aria-live="polite"></p>
+    <aside id="attention" aria-labelledby="attention-heading" hidden>
+      <header>
+        <h2 id="attention-heading">Needs attention</h2>
+        <button id="attention-toggle" type="button" aria-pressed="false" aria-controls="tasks">Attention only</button>
+      </header>
+      <p id="attention-status" role="status"></p>
+    </aside>
+    <p id="draft-status" role="status"></p>
     <ol id="tasks" aria-label="Tasks" role="list"></ol>
     <nav id="navigation" aria-label="Queue pages" hidden>
       <button id="previous" type="button">Previous</button>

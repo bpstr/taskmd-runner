@@ -13,7 +13,7 @@ export function eventRunId(uri: string) {
   return match && validRunId(match[1]) ? match[1] : undefined;
 }
 
-export interface QueueTask { id: string; title: string; status: string }
+export interface QueueTask { id: string; title: string; status: string; blocker?: { reason: string; next_step?: string } }
 export interface QueueSnapshot { updated_at: string; tasks: QueueTask[] }
 export interface BlockerEvent {
   type: 'task.blocked'; run_id: string; sequence: number; occurred_at: string; task_id: string; reason: string;

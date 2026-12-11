@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { RunControl, controlRoot, runStatus, controlRun, requestRun, listRuns } from '../dist/control.js';
 import { parseArgs } from '../dist/cli.js';
 import { projectMonitor } from '../dist/monitor.js';
-import { eventUri, saveBlocker } from '../dist/run-observations.js';
+import { eventUri, saveBlocker, saveQueue } from '../dist/run-observations.js';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const cli = path.join(ROOT, 'bin/taskmd-runner.js');
@@ -361,8 +361,34 @@ test('a committed worker blocker is visible after the run drains independent wor
   await waitFor(() => runStatus(id), status => status.state === 'exited');
   const queue = (await client.tool('runner_queue', { run_id: id })).value;
   assert.deepEqual(queue.progress, { completed: 1, total: 2 });
+  assert.deepEqual(queue.attention, { blocked: 1, in_review: 0 });
   assert.deepEqual(queue.tasks.map(task => task.status), ['blocked', 'completed']);
+  assert.deepEqual(queue.tasks[0].blocker, { reason: 'worker_blocked', next_step: 'Fixture owner supplies prerequisite; retry after input changes' });
   assert.equal((await client.tool('runner_events', { run_id: id, after: 1, wait_seconds: 5 })).value.closed, true);
+});
+
+test('attention counts span the queue and the attention view accounts for status changes', async t => {
+  const dir = fixture(t), run = await controller(t, dir, 'attention');
+  const id = run.status.run_id, client = await mcp(t);
+  const tasks = [
+    { id: '001', title: 'Prepared completion', status: 'completed' },
+    { id: '002', title: 'Prepared blocker', status: 'blocked', blocker: { reason: 'task_run_limit' } },
+    { id: '003', title: 'Prepared review', status: 'in-review' },
+  ];
+  saveQueue(id, tasks);
+  const first = (await client.tool('runner_queue', { run_id: id, limit: 1 })).value;
+  assert.deepEqual(first.tasks.map(task => task.id), ['001']);
+  assert.deepEqual(first.attention, { blocked: 1, in_review: 1 });
+  const attention = (await client.tool('runner_queue', { run_id: id, view: 'attention', limit: 1 })).value;
+  assert.deepEqual(attention.tasks.map(task => [task.id, task.blocker?.reason]), [['002', 'task_run_limit']]);
+  assert.deepEqual(attention.progress, first.progress);
+  assert.equal(attention.next_offset, 1);
+  const review = (await client.tool('runner_queue', { run_id: id, view: 'attention', offset: attention.next_offset })).value;
+  assert.deepEqual(review.tasks.map(task => task.id), ['003']);
+  saveQueue(id, tasks.map(task => ({ id: task.id, title: task.title, status: 'completed' })));
+  const cleared = (await client.tool('runner_queue', { run_id: id, view: 'attention' })).value;
+  assert.deepEqual(cleared.attention, { blocked: 0, in_review: 0 });
+  assert.deepEqual(cleared.tasks, []);
 });
 
 test('a terminal storage receipt fills a missing blocker journal entry', async t => {

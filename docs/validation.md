@@ -1151,3 +1151,19 @@ below the pagination buttons at 320 pixels in light mode and 420 pixels in
 dark mode. The MCP catalog and resource both requested fullscreen, the mode
 Codex uses for the expanded panel. The native panel transition was outside the
 fixture. [OpenAI MCP display guidance](https://github.com/openai/mcp-extensions/blob/main/docs/patterns.md)
+
+## Runner 1.0.3 queue attention
+
+Verify queue counts across pages, blocker reason capture, filtering and
+clearing from a newer snapshot, and an independent task continuing after a
+blocker. Select the MCP discovery, detached start, committed blocker, and
+attention-counts fixtures. In a sandboxed browser host, review the attention
+layout at a narrow width, exercise the filter and confirm the draft request
+uses the exact task and `send: false`. Reuse 1.0.2 layout and panel metadata
+evidence. Expected cost is under a minute, using prepared responses only.
+
+All four selected MCP fixtures passed. A 392-pixel sandboxed Chrome host
+showed the off-page attention alert, filtered to blocked and review tasks,
+and displayed a worker handoff. The review action sent the exact task and
+run IDs with `send: false`. The native Codex composer was outside the fixture.
+[OpenAI draft messaging](https://github.com/openai/mcp-extensions/blob/main/docs/spec.md#uimessage-extensions)

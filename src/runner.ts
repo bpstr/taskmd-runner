@@ -207,8 +207,10 @@ export class Runner {
       for (const task of tasks) {
         if (task.remote_only || !this.inScope(task) || task.id == null) continue;
         const id = String(task.id);
+        const status = String(effectiveStatus(task) ?? 'unknown');
+        const blocker = status === 'blocked' ? this.queue.get(id)?.blocker : undefined;
         visible.push({ id, title: typeof task.title === 'string' ? sanitize(task.title).slice(0, 256) : id,
-          status: String(effectiveStatus(task) ?? 'unknown') });
+          status, ...(blocker ? { blocker } : {}) });
       }
       // Status filters can remove an accepted task from subsequent listings. Keep it in the observed cohort.
       for (const task of visible) this.queue.set(task.id, task);
@@ -219,7 +221,11 @@ export class Runner {
   async status(id: string, status: string) {
     await this.cli('set', id, '--status', status);
     const task = this.queue.get(id);
-    if (task) { task.status = status; this.publishQueue(); }
+    if (task) {
+      task.status = status;
+      if (status !== 'blocked') delete task.blocker;
+      this.publishQueue();
+    }
   }
   private skipTask(id: string, reason: string) {
     this.taskSessions.delete(id);
@@ -245,6 +251,13 @@ export class Runner {
       ...(row.review_request ? { review_request: row.review_request } : {}),
       ...(row.error ? { error: row.error } : {}), ...(folder ? { receipt: path.join(folder, 'receipt.json') } : {}) };
     this.blockedTasks.push(blocked);
+    const task = this.queue.get(blocked.task_id);
+    if (task?.status === 'blocked') {
+      const next = blocked.reason === 'worker_blocked' && typeof row.result?.next_step === 'string'
+        ? sanitize(row.result.next_step).trim().slice(0, 240) : '';
+      task.blocker = { reason: sanitize(blocked.reason).slice(0, 100), ...(next ? { next_step: next } : {}) };
+      this.publishQueue();
+    }
     if (this.control) {
       try { saveBlocker(this.control.status.run_id, this.blockerSequence + 1, blocked.task_id, blocked.reason); }
       catch (error) { throw new BlockerPublicationFailure(`Committed blocker event could not be saved: ${String(error)}`, { cause: error }); }

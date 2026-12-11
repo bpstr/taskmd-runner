@@ -100,15 +100,19 @@ export async function controlRun(id: string, action: ControlAction) {
   if (record.state === 'exited') throw new Error('Run has exited; start a new run');
   return requestRun(record, action);
 }
-export async function runQueue(id: string, offset: number, limit: number) {
+export async function runQueue(id: string, offset: number, limit: number, view: 'all' | 'attention') {
   const { state, lane, task, round, reason } = await runStatus(id);
   const snapshot = readQueue(id);
   const tasks = snapshot?.tasks ?? [];
-  const page = tasks.slice(offset, offset + limit).map(entry => ({ ...entry, active: entry.id === task }));
+  const attentionTasks = tasks.filter(entry => entry.status === 'blocked' || entry.status === 'in-review');
+  const blocked = attentionTasks.filter(entry => entry.status === 'blocked').length;
+  const visible = view === 'attention' ? attentionTasks : tasks;
+  const page = visible.slice(offset, offset + limit).map(entry => ({ ...entry, active: entry.id === task }));
   const total = tasks.filter(entry => entry.status !== 'cancelled').length;
   const completed = tasks.filter(entry => entry.status === 'completed').length;
   return { run_id: id, state, lane, active_task: task, round, reason, updated_at: snapshot?.updated_at ?? null,
-    progress: { completed, total }, tasks: page, offset, next_offset: offset + limit < tasks.length ? offset + limit : null };
+    progress: { completed, total }, attention: { blocked, in_review: attentionTasks.length - blocked },
+    view, tasks: page, offset, next_offset: offset + limit < visible.length ? offset + limit : null };
 }
 export function runEvents(id: string, after: number | 'recent', limit: number) {
   const record = reconcileRecord(readRecord(id));
