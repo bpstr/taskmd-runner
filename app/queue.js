@@ -1,11 +1,13 @@
 import { App, applyDocumentTheme, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps';
 
-const app = new App({ name: 'Taskmd Runner Queue', version: '1.0.4' });
+const app = new App({ name: 'Taskmd Runner Queue', version: '1.0.5' });
 const el = id => document.getElementById(id);
 const text = (id, value) => { if (el(id).textContent !== value) el(id).textContent = value; };
 const readable = value => String(value).replaceAll(/[-_]/g, ' ');
 const pageSize = 20;
 let runId, page, timer, requestVersion = 0, stopped = false, retry = 2000, lastRows;
+let followBatches = true;
+const canFollowBatches = () => followBatches && page?.batch_follow !== undefined;
 
 const attentionLabels = { blocked: 'Blocked', 'in-review': 'Awaiting review' };
 const blockerDetails = {
@@ -14,6 +16,8 @@ const blockerDetails = {
   worker_error: 'The worker failed. Review the saved receipt to decide whether to retry.',
 };
 const runDetails = {
+  empty: 'Batch complete.',
+  round_limit: 'Batch reached its round limit.',
   no_ready_tasks: 'Run ended. Remaining tasks may need review, unblocking, or completed dependencies.',
   storage_error: 'Run stopped after a storage error. Check the saved receipts before restarting.',
   git_sync_error: 'Run stopped during Git synchronization. Review the saved handoff before restarting.',
@@ -85,6 +89,14 @@ function renderTask(task, taskRunLimit) {
 function show(queue) {
   page = queue;
   text('state', `${queue.lane} · ${readable(queue.state)}`);
+  el('batch-controls').hidden = queue.batch_follow === undefined;
+  el('follow-batches').checked = followBatches;
+  let batchStatus = '';
+  if (canFollowBatches() && queue.state === 'exited') {
+    batchStatus = queue.batch_follow === 'ambiguous' ? 'Multiple later batches overlap. Open the batch you want to follow.' :
+      'Waiting for the next batch in this checkout…';
+  }
+  text('batch-status', batchStatus);
   if (!queue.updated_at) {
     text('status', queue.state === 'exited' ? 'No queue snapshot was saved for this run.' : 'Waiting for the first queue snapshot…');
     return;
@@ -129,7 +141,10 @@ const isQueue = value => Boolean(value.progress) && Array.isArray(value.tasks);
 
 function schedule(offset, view) {
   clearTimeout(timer);
-  if (!stopped && !document.hidden && page?.state !== 'exited' && runId) timer = setTimeout(() => refresh(offset, view), retry);
+  if (stopped || document.hidden || !runId) return;
+  if (page?.state === 'exited' && !canFollowBatches()) return;
+  const interval = page?.state === 'exited' ? Math.max(4000, retry) : retry;
+  timer = setTimeout(() => refresh(offset, view), interval);
 }
 
 async function refresh(offset = page?.offset ?? 0, view = page?.view ?? 'all') {
@@ -137,29 +152,43 @@ async function refresh(offset = page?.offset ?? 0, view = page?.view ?? 'all') {
   if (stopped || !runId) return;
   const request = ++requestVersion;
   try {
-    const queue = unpack(await app.callServerTool({ name: 'runner_queue', arguments: { run_id: runId, offset, limit: pageSize, view } }));
+    const follow = page?.state === 'exited' && canFollowBatches();
+    const queue = unpack(await app.callServerTool({ name: 'runner_queue', arguments: {
+      run_id: runId, offset, limit: pageSize, view, ...(follow ? { follow_batches: true } : {}),
+    } }));
     if (!isQueue(queue)) throw new Error('Queue snapshot unavailable');
     if (stopped || request !== requestVersion) return;
     retry = 2000;
-    if (view === 'attention' && offset && !queue.tasks.length) {
+    if (runId !== queue.run_id) {
+      runId = queue.run_id;
+      text('draft-status', '');
+    }
+    if (view === 'attention' && queue.offset && !queue.tasks.length) {
       const count = (queue.attention?.blocked ?? 0) + (queue.attention?.in_review ?? 0);
       return refresh(Math.max(0, Math.floor((count - 1) / pageSize) * pageSize), view);
     }
     show(queue);
+    schedule(queue.offset, queue.view);
+    return;
   } catch {
     if (stopped || request !== requestVersion) return;
     retry = Math.min(15000, retry * 2);
-    text('status', page?.state === 'exited' ? 'Page unavailable. Try again.' : 'Queue refresh failed. Retrying…');
+    text('status', page?.state !== 'exited' || canFollowBatches() ? 'Queue refresh failed. Retrying…' : 'Page unavailable. Try again.');
   }
   schedule(offset, view);
 }
 
 el('attention-toggle').addEventListener('click', () => refresh(0, page.view === 'attention' ? 'all' : 'attention'));
+el('follow-batches').addEventListener('change', event => {
+  followBatches = event.target.checked;
+  show(page);
+  void refresh();
+});
 el('previous').addEventListener('click', () => refresh(Math.max(0, page.offset - pageSize)));
 el('next').addEventListener('click', () => { if (page.next_offset !== null) void refresh(page.next_offset); });
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) clearTimeout(timer);
-  else if (page?.state !== 'exited') schedule(page?.offset ?? 0, page?.view ?? 'all');
+  else schedule(page?.offset ?? 0, page?.view ?? 'all');
 });
 
 function theme(context) {
@@ -172,10 +201,16 @@ app.ontoolresult = result => {
     const value = unpack(result);
     runId = value.run_id;
     if (isQueue(value)) {
+      followBatches = value.follow_batches ?? (value.state !== 'exited');
       show(value);
       schedule(value.offset, value.view);
     } else {
+      followBatches = true;
+      page = undefined;
+      el('batch-controls').hidden = true;
+      el('queue').hidden = true;
       text('state', `${value.lane} · ${readable(value.state)}`);
+      text('status', 'Loading queue…');
       void refresh(0);
     }
   } catch { text('status', 'Queue unavailable. Reopen the runner queue to retry.'); }

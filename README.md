@@ -326,6 +326,14 @@ refreshes the visible page while the run is active, shows the running task
 even when it is on another page, and keeps the final snapshot available after
 exit. Hosts can also use the tool's JSON response.
 
+Live panels have **Follow batches** enabled. When a batch exits, the panel
+keeps checking for a later batch in the same checkout. It opens the next
+sequential batch and shows that batch's progress and attention items. Turn
+off the checkbox to keep a batch open for review. Historical queues open
+pinned. Exact `runner_queue` calls retain their original scope unless you
+pass `follow_batches: true`. Overlapping later batches require an exact run
+selection.
+
 Each task shows its recorded runs and the run's effective limit, such as
 **2/3 runs**. The count includes earlier runner invocations and advances when
 the runner charges a task run. Saved queues without run counts omit the label.

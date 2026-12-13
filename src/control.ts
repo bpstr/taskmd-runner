@@ -100,9 +100,25 @@ export async function controlRun(id: string, action: ControlAction) {
   if (record.state === 'exited') throw new Error('Run has exited; start a new run');
   return requestRun(record, action);
 }
-export async function runQueue(id: string, offset: number, limit: number, view: 'all' | 'attention') {
-  const { state, lane, task, round, reason } = await runStatus(id);
-  const snapshot = readQueue(id);
+async function queueBatch(status: RunStatus, follow: boolean) {
+  if (!follow || status.state !== 'exited' || !status.ended_at) return { status };
+  const endedAt = status.ended_at;
+  const [next, afterNext] = savedRuns(status.project)
+    .filter(record => record.run_id !== status.run_id && record.started_at >= endedAt)
+    .sort((a, b) => a.started_at.localeCompare(b.started_at) || a.run_id.localeCompare(b.run_id));
+  if (!next) return { status, batch_follow: 'waiting' };
+  const successor = await runStatus(next.run_id);
+  // A checkout can host disjoint concurrent lanes, so only follow a sequential successor.
+  if (afterNext && (!successor.ended_at || afterNext.started_at < successor.ended_at)) {
+    return { status, batch_follow: 'ambiguous' };
+  }
+  return { status: successor };
+}
+export async function runQueue(id: string, offset: number, limit: number, view: 'all' | 'attention', follow?: boolean) {
+  const { status, batch_follow } = await queueBatch(await runStatus(id), follow === true);
+  const { run_id, state, lane, task, round, reason } = status;
+  if (run_id !== id) offset = 0;
+  const snapshot = readQueue(run_id);
   const tasks = snapshot?.tasks ?? [];
   const attentionTasks = tasks.filter(entry => entry.status === 'blocked' || entry.status === 'in-review');
   const blocked = attentionTasks.filter(entry => entry.status === 'blocked').length;
@@ -110,7 +126,8 @@ export async function runQueue(id: string, offset: number, limit: number, view: 
   const page = visible.slice(offset, offset + limit).map(entry => ({ ...entry, active: entry.id === task }));
   const total = tasks.filter(entry => entry.status !== 'cancelled').length;
   const completed = tasks.filter(entry => entry.status === 'completed').length;
-  return { run_id: id, state, lane, active_task: task, round, reason, updated_at: snapshot?.updated_at ?? null,
+  return { run_id, state, lane, active_task: task, round, reason, updated_at: snapshot?.updated_at ?? null,
+    follow_batches: follow, batch_follow: batch_follow ?? null,
     task_run_limit: snapshot?.task_run_limit,
     progress: { completed, total }, attention: { blocked, in_review: attentionTasks.length - blocked },
     view, tasks: page, offset, next_offset: offset + limit < visible.length ? offset + limit : null };

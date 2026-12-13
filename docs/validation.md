@@ -1181,3 +1181,19 @@ All four selected MCP fixtures passed. The browser fixture rendered `2/3`
 for the previously used task and `0/3` for an unstarted task. It omitted the
 count for a legacy entry. The prepared MCP run preserved the first task's
 count through pause and resume and incremented the second task at dispatch.
+
+## Runner 1.0.5 sequential batches
+
+Select MCP discovery, detached start, attention counts and sequential batches.
+Check exact historical reads, waiting after exit, cross-checkout exclusion,
+following a later batch with blockers, and overlapping-lane ambiguity. Preview
+the app with a prepared completed batch and a delayed successor. Confirm the
+panel continues polling, adopts the successor, and lets the user pin it.
+Reuse the existing controller and queue layout receipts. Expected wall time
+is under one minute. No model turn is needed.
+
+All four selected MCP fixtures passed. In a sandboxed Chrome host the panel
+showed the first batch at 5/5, waited for the later batch, then displayed its
+0/6 progress and blockers. Pinning kept the second batch selected after exit.
+A read-only check of the reported checkout confirmed that exact mode returned
+the completed batch and follow mode found the active successor with its blockers.

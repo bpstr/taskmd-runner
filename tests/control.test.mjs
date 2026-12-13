@@ -398,6 +398,41 @@ test('attention counts span the queue and the attention view accounts for status
   assert.deepEqual(cleared.tasks, []);
 });
 
+test('a queue can follow sequential batches while exact reads and overlapping lanes stay pinned', async t => {
+  const dir = fixture(t), root = project(dir, 'batch workspace');
+  const first = await controller(t, root, 'batch-1');
+  const id = first.status.run_id, client = await mcp(t);
+  const completed = { id: '001', title: 'Prepared completion', status: 'completed' };
+  const when = seconds => new Date(Date.UTC(2026, 11, 13, 0, 0, seconds)).toISOString();
+  saveQueue(id, [completed]);
+  first.update({ state: 'exited', reason: 'empty', started_at: when(0), ended_at: when(1) });
+  const another = await controller(t, project(dir, 'another workspace'), 'unrelated');
+  another.update({ started_at: when(2) });
+  const waiting = (await client.tool('runner_queue', { run_id: id, follow_batches: true })).value;
+  assert.equal(waiting.run_id, id);
+  assert.equal(waiting.batch_follow, 'waiting');
+  const second = await controller(t, root, 'batch-2');
+  second.update({ started_at: when(3) });
+  saveQueue(second.status.run_id, [{ id: '002', title: 'Prepared blocker', status: 'blocked' }]);
+  const exact = (await client.tool('runner_queue', { run_id: id })).value;
+  assert.equal(exact.run_id, id);
+  assert.deepEqual(exact.progress, { completed: 1, total: 1 });
+  const live = (await client.tool('runner_queue', { run_id: id, offset: 20, view: 'attention', follow_batches: true })).value;
+  assert.equal(live.run_id, second.status.run_id);
+  assert.equal(live.offset, 0);
+  assert.deepEqual(live.progress, { completed: 0, total: 1 });
+  assert.deepEqual(live.attention, { blocked: 1, in_review: 0 });
+  assert.deepEqual(live.tasks.map(task => task.id), ['002']);
+  const third = await controller(t, root, 'batch-3');
+  third.update({ started_at: when(5) });
+  const ambiguous = (await client.tool('runner_queue', { run_id: id, follow_batches: true })).value;
+  assert.equal(ambiguous.run_id, id);
+  assert.equal(ambiguous.batch_follow, 'ambiguous');
+  second.update({ state: 'exited', ended_at: when(4) });
+  const next = (await client.tool('runner_queue', { run_id: second.status.run_id, follow_batches: true })).value;
+  assert.equal(next.run_id, third.status.run_id);
+});
+
 test('a terminal storage receipt fills a missing blocker journal entry', async t => {
   const dir = fixture(t), run = await controller(t, dir, 'recover-event');
   const id = run.status.run_id, occurred_at = new Date().toISOString();

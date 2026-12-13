@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.5
+
+- Keep the live queue open between sequential workspace batches and follow
+  the next batch's progress and blockers.
+
 ## 1.0.4
 
 - Show each task's recorded run count and effective run limit in the queue.

@@ -13,6 +13,10 @@
   h2 { margin: 0; font-size: 0.95rem; }
   p { margin: 0.5rem 0; overflow-wrap: anywhere; }
   #state, #pages { color: var(--color-text-secondary, CanvasText); }
+  #batch-controls:not([hidden]) { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.35rem 0.75rem; margin-block-start: 0.55rem; }
+  #batch-controls label { display: inline-flex; align-items: center; gap: 0.35rem; }
+  #batch-controls input { margin: 0; }
+  #batch-status { margin: 0; color: var(--color-text-secondary, CanvasText); }
   .progress-summary { display: flex; justify-content: space-between; gap: 0.5rem; margin-block: 0.85rem 0.35rem; }
   #progress-label { font-weight: 600; }
   #percentage { font-variant-numeric: tabular-nums; }
@@ -40,6 +44,10 @@
 </style>
 <main>
   <header><h1>Runner queue</h1><span id="state"></span></header>
+  <div id="batch-controls" hidden>
+    <label><input id="follow-batches" type="checkbox"> Follow batches</label>
+    <p id="batch-status" role="status"></p>
+  </div>
   <p id="status" role="status">Loading queue…</p>
   <section id="queue" hidden>
     <div class="progress-summary">
