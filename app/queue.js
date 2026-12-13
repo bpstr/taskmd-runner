@@ -1,6 +1,6 @@
 import { App, applyDocumentTheme, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps';
 
-const app = new App({ name: 'Taskmd Runner Queue', version: '1.0.3' });
+const app = new App({ name: 'Taskmd Runner Queue', version: '1.0.4' });
 const el = id => document.getElementById(id);
 const text = (id, value) => { if (el(id).textContent !== value) el(id).textContent = value; };
 const readable = value => String(value).replaceAll(/[-_]/g, ' ');
@@ -36,16 +36,21 @@ async function draftReview(task, button) {
   finally { button.disabled = false; }
 }
 
-function renderTask(task) {
+function renderTask(task, taskRunLimit) {
   const item = document.createElement('li');
   const row = document.createElement('div');
   row.className = 'task-row';
   const title = document.createElement('span');
   title.textContent = task.title;
-  if (task.title !== task.id) {
-    const id = document.createElement('small');
-    id.textContent = task.id;
-    title.append(id);
+  const metadata = [];
+  if (task.title !== task.id) metadata.push(task.id);
+  if (Number.isSafeInteger(task.task_runs) && Number.isSafeInteger(taskRunLimit)) {
+    metadata.push(`${task.task_runs}/${taskRunLimit} runs`);
+  }
+  if (metadata.length) {
+    const details = document.createElement('small');
+    details.textContent = metadata.join(' · ');
+    title.append(details);
   }
   const status = document.createElement('span');
   status.className = 'task-state';
@@ -99,10 +104,10 @@ function show(queue) {
   el('attention').hidden = !blocked && !review && !attentionOnly;
   el('attention-toggle').setAttribute('aria-pressed', String(attentionOnly));
   text('attention-status', [blocked && `${blocked} blocked`, review && `${review} awaiting review`].filter(Boolean).join(' · ') || 'No tasks need attention.');
-  const rows = JSON.stringify(queue.tasks);
+  const rows = JSON.stringify([queue.task_run_limit, queue.tasks]);
   if (rows !== lastRows) {
     const focusedTask = document.activeElement?.dataset?.reviewTask;
-    el('tasks').replaceChildren(...queue.tasks.map(renderTask));
+    el('tasks').replaceChildren(...queue.tasks.map(task => renderTask(task, queue.task_run_limit)));
     if (focusedTask) {
       const button = [...el('tasks').querySelectorAll('button')].find(item => item.dataset.reviewTask === focusedTask);
       (button ?? el('attention-toggle')).focus();

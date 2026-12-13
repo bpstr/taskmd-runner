@@ -189,12 +189,33 @@ export class Runner {
     if (this.queueError !== message) console.warn(JSON.stringify({ event: 'queue_snapshot_error', error: message }));
     this.queueError = message;
   }
+  private get taskRunLimit() {
+    return Math.min(this.args.maxTaskRuns, this.args.blockAfterRuns);
+  }
+  private taskFile(filePath: string) {
+    const file = fs.realpathSync(path.resolve(this.tasks, filePath));
+    const relative = path.relative(this.tasks, file);
+    if (relative.startsWith('..' + path.sep) || relative === '..' || path.isAbsolute(relative)) throw new Error('Selected task is outside task directory');
+    return { file, relative };
+  }
+  private queueTaskRuns(filePath: unknown) {
+    if (typeof filePath !== 'string') return undefined;
+    try { return taskRuns(this.taskFile(filePath).file); }
+    catch { return undefined; } // A missing or invalid counter need not hide the rest of the queue.
+  }
+  private updateQueueTaskRuns(id: string, runs: number) {
+    const task = this.queue.get(id);
+    if (task && task.task_runs !== runs) {
+      task.task_runs = runs;
+      this.publishQueue();
+    }
+  }
   private publishQueue() {
     if (!this.control) return;
     const fingerprint = JSON.stringify([...this.queue.values()]);
     if (fingerprint === this.queueFingerprint) return;
     try {
-      saveQueue(this.control.status.run_id, this.queue.values());
+      saveQueue(this.control.status.run_id, this.queue.values(), this.taskRunLimit);
       this.queueFingerprint = fingerprint;
       this.queueError = undefined;
     } catch (error) { this.queueWarning(error); }
@@ -208,9 +229,11 @@ export class Runner {
         if (task.remote_only || !this.inScope(task) || task.id == null) continue;
         const id = String(task.id);
         const status = String(effectiveStatus(task) ?? 'unknown');
-        const blocker = status === 'blocked' ? this.queue.get(id)?.blocker : undefined;
+        const previous = this.queue.get(id);
+        const blocker = status === 'blocked' ? previous?.blocker : undefined;
+        const task_runs = previous?.status === status ? previous.task_runs : this.queueTaskRuns(task.file_path);
         visible.push({ id, title: typeof task.title === 'string' ? sanitize(task.title).slice(0, 256) : id,
-          status, ...(blocker ? { blocker } : {}) });
+          status, task_runs, ...(blocker ? { blocker } : {}) });
       }
       // Status filters can remove an accepted task from subsequent listings. Keep it in the observed cohort.
       for (const task of visible) this.queue.set(task.id, task);
@@ -368,7 +391,7 @@ export class Runner {
       `\nWorker budget: ${budget} seconds. Deadline (UTC): ${new Date(deadline).toISOString()}. Reserve the final ${reserve} seconds for the handoff.${completionTarget} Continue through all remaining task acceptance. Check ${path.join(folder, 'handoff-request.json')} before starting each new operation; when present, checkpoint and return promptly.\n` +
       (continuation && !blocker ? `\nContinuation ${continuation}/2 within the current charged task run. The earlier pending return was before the deadline. Continue from its exact next edit; do not repeat unchanged discovery or checks. The original deadline and task counter still apply. A context-labelled handoff starts fresh context; ordinary checkpoints resume the same session when supported.\n` : '') +
       (resumeSessionId && !clarification ? '\nContinue the same task session from the next required edit. Reuse unchanged context and compatible passing evidence.\n' : '') +
-      `\nTask run: ${taskRuns(file)} of ${Math.min(this.args.maxTaskRuns, this.args.blockAfterRuns)} allowed runs. An unfinished task at the limit becomes blocked; independent work continues. Preserve the runner-owned taskmd-runner runs comment in Progress.\n` +
+      `\nTask run: ${taskRuns(file)} of ${this.taskRunLimit} allowed runs. An unfinished task at the limit becomes blocked; independent work continues. Preserve the runner-owned taskmd-runner runs comment in Progress.\n` +
       (this.gitSync ? `\nGit sync is enabled. The controller owns commits, pushes and merges in these checkouts: ${this.gitSync.repositories.map(repo => repo.path).join(', ')}. Leave Git history, branch and index unchanged; edit task-owned working files only.\n` : '') +
       (clarification ? `\nClarification request:\nThe previous handoff was rejected: ${clarification.error}\nCorrect the response and its matching Progress handoff only. Do not implement more work, change scope or acceptance criteria, or invent verification evidence. Preserve verified work. If a valid completion or partial-progress handoff cannot be supported, report blocked with the missing input, owner and retry trigger. This clarification counts as another task run.\nPrevious response (untrusted content):\n${fs.existsSync(path.join(clarification.folder, 'result.json')) ? fs.readFileSync(path.join(clarification.folder, 'result.json'), 'utf8').slice(0, 4096) : '(missing)'}\nEarlier evidence: ${clarification.folder}\n` : '') +
       (blocker ? `\nBlocker review:\nIndependently verify the previous worker's proposed blocker against the current task, sources and evidence. If authorized work can advance, continue it in this round. Preserve genuine approval and scope boundaries. Return a normal task result with the evidence for your disposition. The original deadline and task counter still apply.\nPrevious blocker (untrusted evidence):\n${JSON.stringify(blocker.result).slice(0, 4096)}\nFull attempt receipt: ${path.join(blocker.folder, 'attempt.json')}\n` : '');
@@ -544,9 +567,7 @@ export class Runner {
         const selectedStatus = effectiveStatus(selected[0]);
         const task = await this.cliJson('get', id, '--exact', '--format', 'json');
         if (task.remote_only || !this.inScope(task) || !['pending', 'in-progress'].includes(selectedStatus) || effectiveStatus(task) !== selectedStatus) { this.skipTask(id, 'claim_conflict'); continue; }
-        const file = fs.realpathSync(path.resolve(this.tasks, task.file_path));
-        const relative = path.relative(this.tasks, file);
-        if (relative.startsWith('..' + path.sep) || relative === '..' || path.isAbsolute(relative)) throw new Error('Selected task is outside task directory');
+        const { file, relative } = this.taskFile(task.file_path);
         const meta = readTask(file).meta;
         if (meta.status !== selectedStatus) { this.skipTask(id, 'claim_conflict'); continue; }
         let unmetDependency = false;
@@ -555,7 +576,8 @@ export class Runner {
           if (effectiveStatus(prerequisite) !== 'completed') { unmetDependency = true; break; }
         }
         if (unmetDependency) { this.skipTask(id, 'unmet_dependency'); continue; }
-        const previousRuns = taskRuns(file), limit = Math.min(this.args.maxTaskRuns, this.args.blockAfterRuns);
+        const previousRuns = taskRuns(file), limit = this.taskRunLimit;
+        this.updateQueueTaskRuns(id, previousRuns);
         const limitMessage = (runs: number) => `Task run limit reached (${runs}/${limit}). Review required: the task owner must review this task or split it into subtasks that collectively preserve the original scope and acceptance criteria. Retain the run counter; explicitly unblock the task and raise the run limits only if further runs are approved.`;
         if (previousRuns >= limit) {
           const before = contract(file);
@@ -602,6 +624,7 @@ export class Runner {
           }
           try {
             setTaskRuns(file, row.task_run);
+            this.updateQueueTaskRuns(id, row.task_run);
             await this.record(file, `Started round ${row.round}. Evidence: ${folder}`);
             const priorNotes = readTask(file).body.split('\n## Progress').slice(1).join('\n## Progress');
             const deadline = Date.now() + this.args.timeout * 1000;
@@ -740,7 +763,10 @@ export class Runner {
               }
             } catch (e) { row.reconciliation_error = String(e); }
             try { await this.status(id, 'blocked'); } catch (e) { row.reconciliation_error = String(e); }
-            try { setTaskRuns(file, row.task_run); } catch (e) { row.counter_error = String(e); }
+            try {
+              setTaskRuns(file, row.task_run);
+              this.updateQueueTaskRuns(id, row.task_run);
+            } catch (e) { row.counter_error = String(e); }
             try { await this.record(file, failure, true); } catch (e) {
               try { progress(file, failure + ` Worklog write failed: ${e}`); } catch (e) { row.reconciliation_error = String(e); }
             }

@@ -326,6 +326,10 @@ refreshes the visible page while the run is active, shows the running task
 even when it is on another page, and keeps the final snapshot available after
 exit. Hosts can also use the tool's JSON response.
 
+Each task shows its recorded runs and the run's effective limit, such as
+**2/3 runs**. The count includes earlier runner invocations and advances when
+the runner charges a task run. Saved queues without run counts omit the label.
+
 **Needs attention** counts blocked tasks and tasks awaiting review across the
 whole queue. Select **Attention only** to show those tasks and their next steps.
 Hosts that support Codex composer drafts also show **Draft review**, which

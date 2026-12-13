@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.4
+
+- Show each task's recorded run count and effective run limit in the queue.
+
 ## 1.0.3
 
 - Highlight blocked tasks and pending reviews across the queue. Filter to

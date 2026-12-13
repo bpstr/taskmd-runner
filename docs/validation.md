@@ -1167,3 +1167,17 @@ showed the off-page attention alert, filtered to blocked and review tasks,
 and displayed a worker handoff. The review action sent the exact task and
 run IDs with `send: false`. The native Codex composer was outside the fixture.
 [OpenAI draft messaging](https://github.com/openai/mcp-extensions/blob/main/docs/spec.md#uimessage-extensions)
+
+## Runner 1.0.4 per-task run counts
+
+Select MCP discovery, detached start, committed blocker, and attention counts.
+The detached fixture uses a previously charged attempt and two different limit
+flags. Verify the queue reports 2/3 after the first task, 0/3 for the pending
+task, and the final task count after resume. Check browser rendering with and
+without counts. Reuse earlier panel and wake evidence. Expected wall time is
+under one minute with prepared workers.
+
+All four selected MCP fixtures passed. The browser fixture rendered `2/3`
+for the previously used task and `0/3` for an unstarted task. It omitted the
+count for a legacy entry. The prepared MCP run preserved the first task's
+count through pause and resume and incremented the second task at dispatch.

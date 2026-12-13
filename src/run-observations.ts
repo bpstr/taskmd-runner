@@ -13,8 +13,8 @@ export function eventRunId(uri: string) {
   return match && validRunId(match[1]) ? match[1] : undefined;
 }
 
-export interface QueueTask { id: string; title: string; status: string; blocker?: { reason: string; next_step?: string } }
-export interface QueueSnapshot { updated_at: string; tasks: QueueTask[] }
+export interface QueueTask { id: string; title: string; status: string; task_runs?: number; blocker?: { reason: string; next_step?: string } }
+export interface QueueSnapshot { updated_at: string; tasks: QueueTask[]; task_run_limit?: number }
 export interface BlockerEvent {
   type: 'task.blocked'; run_id: string; sequence: number; occurred_at: string; task_id: string; reason: string;
 }
@@ -26,10 +26,10 @@ function readJson<T>(file: string): T | undefined {
 
 export const readQueue = (id: string) => readJson<QueueSnapshot>(queueFile(id));
 
-export function saveQueue(id: string, tasks: Iterable<QueueTask>) {
+export function saveQueue(id: string, tasks: Iterable<QueueTask>, task_run_limit?: number) {
   const file = queueFile(id);
   if (!fs.existsSync(path.dirname(file))) privateDir(path.dirname(file));
-  atomicJson(file, { updated_at: new Date().toISOString(), tasks: [...tasks] } satisfies QueueSnapshot);
+  atomicJson(file, { updated_at: new Date().toISOString(), tasks: [...tasks], task_run_limit } satisfies QueueSnapshot);
 }
 
 export function saveBlocker(id: string, sequence: number, task: string, reason: string) {

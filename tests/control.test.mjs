@@ -13,6 +13,7 @@ import { RunControl, controlRoot, runStatus, controlRun, requestRun, listRuns } 
 import { parseArgs } from '../dist/cli.js';
 import { projectMonitor } from '../dist/monitor.js';
 import { eventUri, saveBlocker, saveQueue } from '../dist/run-observations.js';
+import { setTaskRuns } from '../dist/task.js';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const cli = path.join(ROOT, 'bin/taskmd-runner.js');
@@ -251,8 +252,10 @@ test('MCP protocol exposes compact exact-target control, revision checks and sel
 
 test('MCP detached start, boundary pause/resume and stop retain prepared task receipts', async t => {
   const dir = fixture(t), root = project(dir, 'prepared workspace');
+  setTaskRuns(path.join(root, 'tasks', '001-task.md'), 1);
   const client = await mcp(t);
   const started = await client.tool('runner_start', { project: root, lane: 'prepared', notify: 'off', timeout: 30, diagnose: true,
+    max_task_runs: 5, block_after_runs: 3,
     worker: [process.execPath, path.join(ROOT, 'tests/control-worker.mjs')] });
   assert.equal(started.error, false, JSON.stringify(started.value));
   assert.deepEqual(started.structured, started.value);
@@ -267,9 +270,11 @@ test('MCP detached start, boundary pause/resume and stop retain prepared task re
   const queue = await client.tool('runner_queue', { run_id: id, limit: 1 });
   assert.deepEqual(queue.structured, queue.value);
   assert.deepEqual(queue.value.progress, { completed: 1, total: 2 });
+  assert.equal(queue.value.task_run_limit, 3);
+  assert.equal(queue.value.tasks[0].task_runs, 2);
   assert.equal(queue.value.next_offset, 1);
   const nextTask = await client.tool('runner_queue', { run_id: id, offset: 1 });
-  assert.deepEqual(nextTask.value.tasks.map(task => [task.id, task.status]), [['002', 'pending']]);
+  assert.deepEqual(nextTask.value.tasks.map(task => [task.id, task.status, task.task_runs]), [['002', 'pending', 0]]);
   assert.equal(fs.existsSync(path.join(paused.run_dir, '002-002')), false);
   const first = JSON.parse(fs.readFileSync(path.join(paused.run_dir, '001-001', 'receipt.json')));
   assert.equal(first.status, 'completed');
@@ -281,7 +286,9 @@ test('MCP detached start, boundary pause/resume and stop retain prepared task re
   assert.equal((await nextClient.tool('runner_control', { run_id: id, action: 'resume' })).value.state, 'running');
   const finished = await waitFor(() => runStatus(id), s => s.state === 'exited', 'drained run');
   assert.equal(finished.reason, 'empty'); assert.equal(finished.round, 2);
-  assert.deepEqual((await nextClient.tool('runner_queue', { run_id: id })).value.progress, { completed: 2, total: 2 });
+  const completedQueue = (await nextClient.tool('runner_queue', { run_id: id })).value;
+  assert.deepEqual(completedQueue.progress, { completed: 2, total: 2 });
+  assert.deepEqual(completedQueue.tasks.map(task => task.task_runs), [2, 1]);
   const diagnostics = JSON.parse(fs.readFileSync(path.join(finished.run_dir, 'diagnostics.json')));
   assert.deepEqual(diagnostics.outcomes, { completed: 2 });
   assert.equal(diagnostics.totals.dispatches_with_tool_logs, 0);

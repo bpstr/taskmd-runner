@@ -111,6 +111,7 @@ export async function runQueue(id: string, offset: number, limit: number, view: 
   const total = tasks.filter(entry => entry.status !== 'cancelled').length;
   const completed = tasks.filter(entry => entry.status === 'completed').length;
   return { run_id: id, state, lane, active_task: task, round, reason, updated_at: snapshot?.updated_at ?? null,
+    task_run_limit: snapshot?.task_run_limit,
     progress: { completed, total }, attention: { blocked, in_review: attentionTasks.length - blocked },
     view, tasks: page, offset, next_offset: offset + limit < visible.length ? offset + limit : null };
 }
